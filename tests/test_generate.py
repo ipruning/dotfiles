@@ -1471,8 +1471,10 @@ def test_starship_continuation_prompt_is_baked_as_a_literal(tmp_path: Path) -> N
     assert "--continuation" not in output
     assert output.startswith("PROMPT=x\nPROMPT2=$'")
     assert output.endswith("'\n")
+    if not (zsh := shutil.which("zsh")):
+        pytest.skip("zsh is unavailable to expand the literal")
     expanded = subprocess.run(
-        ["zsh", "-fc", f"{output.splitlines()[1]}; print -rn -- $PROMPT2"],
+        [zsh, "-fc", f"{output.splitlines()[1]}; print -rn -- $PROMPT2"],
         capture_output=True,
         check=True,
     )
