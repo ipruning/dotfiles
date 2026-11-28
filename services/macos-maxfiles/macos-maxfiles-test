@@ -1,25 +1,25 @@
-#!/bin/bash
-set -euo pipefail
+#!/usr/bin/env python3
+"""Lifecycle tests for macos-maxfiles against fake system tools."""
 
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-cli="$script_dir/macos-maxfiles"
-test_root="$(mktemp -d -t macos-maxfiles-test)"
-fake_bin="$test_root/fake-bin"
-state="$test_root/state"
+from __future__ import annotations
 
-cleanup() { rm -rf "$test_root"; }
-trap cleanup EXIT
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
 
-mkdir -p "$fake_bin" "$state" "$test_root/usr/local/bin" "$test_root/Library/LaunchDaemons"
-printf '256 10240\n' >"$state/limits"
-
-cat >"$fake_bin/uname" <<'EOF'
-#!/bin/bash
+CLI = Path(__file__).resolve().with_name("macos-maxfiles")
+FAKES = {
+    "uname": """\
 echo Darwin
-EOF
-cat >"$fake_bin/install" <<'EOF'
-#!/bin/bash
+""",
+    "install": """\
 while [[ $# -gt 2 ]]; do shift; done
 if [[ -e "$FAKE_STATE/fail-restore" && "$1" == *macos-maxfiles.backup.* ]]; then
   /bin/rm -f "$FAKE_STATE/fail-restore"
@@ -27,9 +27,8 @@ if [[ -e "$FAKE_STATE/fail-restore" && "$1" == *macos-maxfiles.backup.* ]]; then
   exit 10
 fi
 /bin/cp "$1" "$2" && /bin/chmod "${FAKE_INSTALL_MODE:-755}" "$2"
-EOF
-cat >"$fake_bin/cp" <<'EOF'
-#!/bin/bash
+""",
+    "cp": """\
 source="${@: -2:1}"
 if [[ -e "$FAKE_STATE/fail-restore" && "$source" == *macos-maxfiles.backup.* ]]; then
   /bin/rm -f "$FAKE_STATE/fail-restore"
@@ -37,9 +36,8 @@ if [[ -e "$FAKE_STATE/fail-restore" && "$source" == *macos-maxfiles.backup.* ]];
   exit 10
 fi
 /bin/cp "$@"
-EOF
-cat >"$fake_bin/rm" <<'EOF'
-#!/bin/bash
+""",
+    "rm": """\
 target="${*: -1}"
 if [[ -e "$FAKE_STATE/fail-rm-bin" && "$target" == */usr/local/bin/macos-maxfiles ]]; then
   /bin/rm -f "$FAKE_STATE/fail-rm-bin"
@@ -47,9 +45,8 @@ if [[ -e "$FAKE_STATE/fail-rm-bin" && "$target" == */usr/local/bin/macos-maxfile
   exit 8
 fi
 /bin/rm "$@"
-EOF
-cat >"$fake_bin/launchctl" <<'EOF'
-#!/bin/bash
+""",
+    "launchctl": """\
 case "${1:-}" in
   print) [[ -e "$FAKE_STATE/loaded" ]] ;;
   bootout) /bin/rm -f "$FAKE_STATE/loaded" ;;
@@ -74,136 +71,206 @@ case "${1:-}" in
       elif [[ -e "$FAKE_STATE/pending-limits" ]]; then
         /bin/rm -f "$FAKE_STATE/pending-limits"
         read -r soft hard <"$FAKE_STATE/limits"
-        printf 'maxfiles %s %s\n' "$soft" "$hard"
+        printf 'maxfiles %s %s\\n' "$soft" "$hard"
         if [[ -e "$FAKE_STATE/use-unlimited" ]]; then
-          printf '8192 unlimited\n' >"$FAKE_STATE/limits"
+          printf '8192 unlimited\\n' >"$FAKE_STATE/limits"
         else
-          printf '8192 65536\n' >"$FAKE_STATE/limits"
+          printf '8192 65536\\n' >"$FAKE_STATE/limits"
         fi
       else
         read -r soft hard <"$FAKE_STATE/limits"
-        printf 'maxfiles %s %s\n' "$soft" "$hard"
+        printf 'maxfiles %s %s\\n' "$soft" "$hard"
       fi
     else
       /bin/rm -f "$FAKE_STATE/pending-limits" "$FAKE_STATE/bad-readback"
       if [[ -e "$FAKE_STATE/fail-limit-restore" ]]; then
         /bin/rm -f "$FAKE_STATE/fail-limit-restore"
-        printf '999 999\n' >"$FAKE_STATE/limits"
+        printf '999 999\\n' >"$FAKE_STATE/limits"
       else
-        printf '%s %s\n' "$3" "$4" >"$FAKE_STATE/limits"
+        printf '%s %s\\n' "$3" "$4" >"$FAKE_STATE/limits"
       fi
     fi
     ;;
   *) exit 2 ;;
 esac
-EOF
-chmod +x "$fake_bin"/*
+""",
+}
 
-test_env=(
-  MACOS_MAXFILES_TEST_ROOT="$test_root"
-  MACOS_MAXFILES_LAUNCHCTL_BIN="$fake_bin/launchctl"
-  MACOS_MAXFILES_INSTALL_BIN="$fake_bin/install"
-  MACOS_MAXFILES_RM_BIN="$fake_bin/rm"
-  MACOS_MAXFILES_CP_BIN="$fake_bin/cp"
-  MACOS_MAXFILES_UNAME_BIN="$fake_bin/uname"
-  MACOS_MAXFILES_PLUTIL_BIN=/usr/bin/plutil
-  MACOS_MAXFILES_LIMIT_VERIFY_ATTEMPTS=2
-  MACOS_MAXFILES_LIMIT_VERIFY_INTERVAL=0.01
-  FAKE_STATE="$state"
-)
-installed_bin="$test_root/usr/local/bin/macos-maxfiles"
-plist="$test_root/Library/LaunchDaemons/com.ipruning.limit.maxfiles.plist"
 
-env "${test_env[@]}" "$cli" install >"$test_root/dry-run.out"
-[[ ! -e "$installed_bin" && ! -e "$plist" && ! -e "$state/loaded" ]] || fail 'install preview mutated state'
+@unittest.skipUnless(sys.platform == "darwin", "macos-maxfiles requires macOS plutil")
+class MaxfilesLifecycleTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="macos-maxfiles-test."))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        fake_bin = self.root / "fake-bin"
+        self.state = self.root / "state"
+        for directory in (fake_bin, self.state, self.root / "usr/local/bin"):
+            directory.mkdir(parents=True)
+        (self.root / "Library/LaunchDaemons").mkdir(parents=True)
+        (self.state / "limits").write_text("256 10240\n")
+        for name, body in FAKES.items():
+            fake = fake_bin / name
+            fake.write_text(f"#!/bin/bash\n{body}")
+            fake.chmod(0o755)
+        self.env = {
+            **os.environ,
+            "MACOS_MAXFILES_TEST_ROOT": str(self.root),
+            "MACOS_MAXFILES_LAUNCHCTL_BIN": str(fake_bin / "launchctl"),
+            "MACOS_MAXFILES_INSTALL_BIN": str(fake_bin / "install"),
+            "MACOS_MAXFILES_RM_BIN": str(fake_bin / "rm"),
+            "MACOS_MAXFILES_CP_BIN": str(fake_bin / "cp"),
+            "MACOS_MAXFILES_UNAME_BIN": str(fake_bin / "uname"),
+            "MACOS_MAXFILES_PLUTIL_BIN": "/usr/bin/plutil",
+            "MACOS_MAXFILES_LIMIT_VERIFY_ATTEMPTS": "2",
+            "MACOS_MAXFILES_LIMIT_VERIFY_INTERVAL": "0.01",
+            "FAKE_STATE": str(self.state),
+        }
+        self.installed_bin = self.root / "usr/local/bin/macos-maxfiles"
+        self.plist = self.root / "Library/LaunchDaemons/com.ipruning.limit.maxfiles.plist"
 
-: >"$state/use-unlimited"
-env "${test_env[@]}" FAKE_INSTALL_MODE=755 "$cli" install --apply >"$test_root/install.out"
-rm -f "$state/use-unlimited"
-rg -q '^installed="true" loaded="true"' "$test_root/install.out" || fail 'install did not report verified success'
-[[ -x "$installed_bin" && -f "$plist" && -e "$state/loaded" ]] || fail 'install lifecycle is incomplete'
-[[ "$(cat "$state/limits")" == '8192 unlimited' ]] || fail 'install did not accept launchd unlimited hard-limit reporting'
-env "${test_env[@]}" "$cli" status --json >"$test_root/healthy-status.json"
-mise exec -- jq -e '.limits_satisfied == true' "$test_root/healthy-status.json" >/dev/null \
-  || fail 'status rejected an unlimited hard limit above the target'
+    def cli(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(CLI), *args],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
 
-printf '1024 65536\n' >"$state/limits"
-exit_code=0
-env "${test_env[@]}" "$cli" status --json >"$test_root/low-limit-status.json" || exit_code=$?
-[[ "$exit_code" == 1 ]] || fail 'status accepted effective limits below the target'
-mise exec -- jq -e '.limits_satisfied == false' "$test_root/low-limit-status.json" >/dev/null \
-  || fail 'status did not expose the failed effective-limit check'
-printf '8192 unlimited\n' >"$state/limits"
+    def inject(self, *flags: str) -> None:
+        for flag in flags:
+            (self.state / flag).touch()
 
-chmod 0700 "$installed_bin"
-chmod 0600 "$plist"
-baseline="$(shasum -a 256 "$installed_bin" "$plist")"
+    def limits(self) -> str:
+        return (self.state / "limits").read_text().strip()
 
-: >"$state/fail-bootstrap"
-exit_code=0
-env "${test_env[@]}" "$cli" install --apply >"$test_root/bootstrap.out" 2>"$test_root/bootstrap.err" || exit_code=$?
-[[ "$exit_code" == 1 && -e "$state/loaded" && "$baseline" == "$(shasum -a 256 "$installed_bin" "$plist")" ]] \
-  || fail 'bootstrap failure did not roll back the installed lifecycle'
-[[ "$(stat -f '%Lp' "$installed_bin")" == 700 && "$(stat -f '%Lp' "$plist")" == 600 ]] \
-  || fail 'bootstrap rollback did not restore prior managed-file modes'
-[[ "$(cat "$state/limits")" == '8192 unlimited' ]] || fail 'bootstrap rollback did not restore limits'
+    def loaded(self) -> bool:
+        return (self.state / "loaded").exists()
 
-: >"$state/inject-bad-readback"
-exit_code=0
-env "${test_env[@]}" "$cli" install --apply >"$test_root/readback.out" 2>"$test_root/readback.err" || exit_code=$?
-[[ "$exit_code" == 1 && -e "$state/loaded" && "$baseline" == "$(shasum -a 256 "$installed_bin" "$plist")" ]] \
-  || fail 'readback failure did not roll back the installed lifecycle'
-rg -q 'effective maxfiles verification failed' "$test_root/readback.err" || fail 'readback failure was not diagnosed'
-rm -f "$state/bad-readback"
+    def digest(self) -> tuple[str, str]:
+        return tuple(  # type: ignore[return-value]
+            hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in (self.installed_bin, self.plist)
+        )
 
-env "${test_env[@]}" "$cli" uninstall >"$test_root/uninstall-preview.out"
-rg -q '^planned="true"' "$test_root/uninstall-preview.out" || fail 'uninstall preview did not report its targets'
-[[ -x "$installed_bin" && -f "$plist" && -e "$state/loaded" ]] || fail 'uninstall preview mutated state'
-env "${test_env[@]}" "$cli" uninstall --apply >"$test_root/uninstall.out"
-rg -q '^installed="false" loaded="false" effective_until_reboot="true"$' "$test_root/uninstall.out" \
-  || fail 'successful uninstall output lost its effective-limit warning'
-[[ ! -e "$installed_bin" && ! -e "$plist" && ! -e "$state/loaded" ]] || fail 'uninstall left managed state'
+    def install(self) -> None:
+        completed = self.cli("install", "--apply")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
 
-env "${test_env[@]}" "$cli" install --apply >/dev/null
-rm -f "$installed_bin"
-ln -s "$cli" "$installed_bin"
-: >"$state/fail-bootstrap"
-exit_code=0
-env "${test_env[@]}" "$cli" install --apply >"$test_root/symlink-rollback.out" 2>"$test_root/symlink-rollback.err" || exit_code=$?
-[[ "$exit_code" == 1 && -L "$installed_bin" && "$(readlink "$installed_bin")" == "$cli" ]] \
-  || fail 'failed install did not restore the prior managed-path symlink'
-env "${test_env[@]}" "$cli" install --apply >/dev/null
-baseline="$(shasum -a 256 "$installed_bin" "$plist")"
+    def failed_install(self, *flags: str) -> subprocess.CompletedProcess[str]:
+        self.inject(*flags)
+        completed = self.cli("install", "--apply")
+        self.assertEqual(completed.returncode, 1, completed.stdout)
+        return completed
 
-: >"$state/fail-bootstrap"
-: >"$state/fail-limit-restore"
-exit_code=0
-env "${test_env[@]}" "$cli" install --apply >"$test_root/limit-rollback.out" 2>"$test_root/limit-rollback.err" || exit_code=$?
-[[ "$exit_code" == 1 ]] || fail 'unverified limit rollback returned success'
-rg -q 'rollback failed: effective-limits; backups kept at ' "$test_root/limit-rollback.err" \
-  || fail 'unverified limit rollback did not retain recovery backups'
-backup_dir="$(sed -n 's/.*backups kept at //p' "$test_root/limit-rollback.err" | tail -1)"
-rm -rf "$backup_dir"
-printf '8192 65536\n' >"$state/limits"
+    def kept_backup(self, stderr: str) -> Path:
+        match = re.findall(r"backups kept at (\S+)", stderr)
+        self.assertTrue(match, stderr)
+        return Path(match[-1])
 
-: >"$state/fail-bootstrap"
-: >"$state/fail-restore"
-exit_code=0
-env "${test_env[@]}" "$cli" install --apply >"$test_root/rollback-failed.out" 2>"$test_root/rollback-failed.err" || exit_code=$?
-[[ "$exit_code" == 1 ]] || fail 'rollback failure returned success'
-backup_dir="$(sed -n 's/.*backups kept at //p' "$test_root/rollback-failed.err" | tail -1)"
-[[ -n "$backup_dir" && -d "$backup_dir" && -f "$backup_dir/executable" && -f "$backup_dir/plist" ]] \
-  || fail 'rollback failure discarded its recovery backup'
-/bin/cp -p "$backup_dir/executable" "$installed_bin"
-/bin/cp -p "$backup_dir/plist" "$plist"
-rm -rf "$backup_dir"
+    def test_install_preview_does_not_mutate(self) -> None:
+        completed = self.cli("install")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertRegex(completed.stdout, r'^ready="true" ')
+        self.assertFalse(self.installed_bin.exists() or self.plist.exists() or self.loaded())
 
-: >"$state/fail-rm-bin"
-exit_code=0
-env "${test_env[@]}" "$cli" uninstall --apply >"$test_root/uninstall-failed.out" 2>"$test_root/uninstall-failed.err" || exit_code=$?
-[[ "$exit_code" == 1 ]] || fail 'removal failure returned success'
-[[ ! -s "$test_root/uninstall-failed.out" ]] || fail 'removal failure printed false success'
-[[ -e "$state/loaded" && "$baseline" == "$(shasum -a 256 "$installed_bin" "$plist")" ]] \
-  || fail 'removal failure did not restore files and loaded state'
+    def test_install_verifies_limits_and_status_reports_them(self) -> None:
+        self.inject("use-unlimited")
+        completed = self.cli("install", "--apply")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertRegex(completed.stdout, r'^installed="true" loaded="true"')
+        self.assertTrue(os.access(self.installed_bin, os.X_OK) and self.plist.is_file())
+        self.assertTrue(self.loaded())
+        self.assertEqual(self.limits(), "8192 unlimited")
+        subprocess.run(["/usr/bin/plutil", "-lint", str(self.plist)], check=True, capture_output=True)
 
-echo 'macos-maxfiles tests passed'
+        healthy = self.cli("status", "--json")
+        self.assertEqual(healthy.returncode, 0, healthy.stdout)
+        self.assertTrue(json.loads(healthy.stdout)["limits_satisfied"])
+
+        (self.state / "limits").write_text("1024 65536\n")
+        low = self.cli("status", "--json")
+        self.assertEqual(low.returncode, 1)
+        report = json.loads(low.stdout)
+        self.assertFalse(report["limits_satisfied"])
+        self.assertEqual((report["soft_limit"], report["hard_limit"]), ("1024", "65536"))
+
+    def test_bootstrap_failure_restores_files_modes_and_limits(self) -> None:
+        self.install()
+        self.installed_bin.chmod(0o700)
+        self.plist.chmod(0o600)
+        baseline, limits = self.digest(), self.limits()
+
+        self.failed_install("fail-bootstrap")
+        self.assertTrue(self.loaded())
+        self.assertEqual(self.digest(), baseline)
+        self.assertEqual(self.installed_bin.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.plist.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.limits(), limits)
+
+    def test_readback_failure_rolls_back(self) -> None:
+        self.install()
+        baseline = self.digest()
+        completed = self.failed_install("inject-bad-readback")
+        self.assertTrue(self.loaded())
+        self.assertEqual(self.digest(), baseline)
+        self.assertIn("effective maxfiles verification failed", completed.stderr)
+
+    def test_uninstall_previews_then_removes_managed_state(self) -> None:
+        self.install()
+        preview = self.cli("uninstall")
+        self.assertRegex(preview.stdout, r'^planned="true"')
+        self.assertTrue(self.installed_bin.exists() and self.plist.exists() and self.loaded())
+
+        completed = self.cli("uninstall", "--apply")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            completed.stdout,
+            'installed="false" loaded="false" effective_until_reboot="true"\n',
+        )
+        self.assertFalse(self.installed_bin.exists() or self.plist.exists() or self.loaded())
+
+    def test_failed_install_restores_a_prior_symlink(self) -> None:
+        self.install()
+        self.installed_bin.unlink()
+        self.installed_bin.symlink_to(CLI)
+        self.failed_install("fail-bootstrap")
+        self.assertTrue(self.installed_bin.is_symlink())
+        self.assertEqual(os.readlink(self.installed_bin), str(CLI))
+
+    def test_unverified_limit_rollback_keeps_backups(self) -> None:
+        self.install()
+        completed = self.failed_install("fail-bootstrap", "fail-limit-restore")
+        self.assertIn("rollback failed: effective-limits; backups kept at ", completed.stderr)
+        self.assertTrue(self.kept_backup(completed.stderr).is_dir())
+
+    def test_failed_file_restore_keeps_backups(self) -> None:
+        self.install()
+        completed = self.failed_install("fail-bootstrap", "fail-restore")
+        backup = self.kept_backup(completed.stderr)
+        self.assertTrue((backup / "executable").is_file() and (backup / "plist").is_file())
+
+    def test_removal_failure_restores_files_and_loaded_state(self) -> None:
+        self.install()
+        baseline = self.digest()
+        self.inject("fail-rm-bin")
+        completed = self.cli("uninstall", "--apply")
+        self.assertEqual(completed.returncode, 1)
+        self.assertEqual(completed.stdout, "")
+        self.assertTrue(self.loaded())
+        self.assertEqual(self.digest(), baseline)
+
+    def test_usage_contract(self) -> None:
+        self.assertEqual(self.cli("version").stdout, "macos-maxfiles 3.0.0\n")
+        self.assertIn("Usage: macos-maxfiles COMMAND", self.cli("--help").stdout)
+        self.assertEqual(self.cli().returncode, 2)
+        for args in (["bogus"], ["install", "--json"], ["status", "--apply"], ["version", "x"]):
+            completed = self.cli(*args)
+            self.assertEqual(completed.returncode, 2, args)
+            self.assertEqual(completed.stdout, "")
+        self.assertFalse(self.installed_bin.exists() or self.loaded())
+
+
+if __name__ == "__main__":
+    unittest.main()

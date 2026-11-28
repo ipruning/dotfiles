@@ -1,7 +1,9 @@
 # macos-maxfiles runbook
 
 Use this runbook when managing the machine-wide launchd `maxfiles` limit. The
-single-file CLI installs itself and a generated LaunchDaemon.
+single-file CLI installs itself and a generated LaunchDaemon. It needs Python
+3.11 or newer: mise's stable `python/latest` path when present, otherwise
+`python3` on `PATH`. The LaunchDaemon itself only runs `launchctl`.
 
 ## Lifecycle
 

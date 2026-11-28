@@ -28,7 +28,6 @@ are authoritative for options.
 | [get-codex-dump](get-codex-dump) | Export Codex logs as tagged text | typer | Read logs; stdout or write chosen output file |
 | [get-transcript](get-transcript) | Fetch a YouTube transcript | youtube-transcript-api, network | Network read; stdout |
 | [`link`](link) | Select links, paths, UUIDs, or resume commands from text | loguru, rich, fzf; optional Zellij screen; macOS open or pbcopy for selected action | Read stdin/screen; interactive selection then open a path/URL or copy a UUID/command to clipboard |
-| [mkbir](mkbir) | Create a bird-named folder | mkdir, rmdir, mktemp, mv; sleep on lock contention | Write folder and ~/.bird_count; temporary counter lock/file |
 | [o](o) | Open a path or URL | macOS open or Linux xdg-open | Interactive/UI; may launch an application |
 | [p](p) | Print clipboard text | pbpaste, wl-paste, xclip, or getclip | Read clipboard; stdout |
 | [pi-session-export](pi-session-export) | Convert Pi exports to raw and turns JSONL | Python standard library | Read input; write output JSONL files/directories |
@@ -36,7 +35,7 @@ are authoritative for options.
 | [pmt](pmt) | Compose tagged instructions/context | Python standard library | Read files/stdin; write stdout |
 | [ports](ports) | List listening sockets once | Linux ss or macOS lsof; viddy only for explicit --watch | Read-only snapshot by default; --watch is interactive |
 | [repoprompt](repoprompt) | Open the current directory in Repo Prompt | macOS, open, Repo Prompt | Interactive/UI |
-| [scratch](scratch) | Edit a retained temporary file | mktemp; VISUAL/EDITOR or cursor/code/nvim/vim/vi | Write temporary file; interactive editor |
+| [scratch](scratch) | Edit a retained temporary file | VISUAL/EDITOR or cursor/code/nvim/vim/vi | Write temporary file; interactive editor |
 | [skillshare-source](skillshare-source) | Inspect/register/switch Skillshare sources and export descriptions | typer, rich, ruamel.yaml; skillshare for active-source queries | Reads config/skills; add/rm/switch write config; exec temporarily writes config and runs a supplied command |
 | [ttok](ttok) | Count o200k_base tokens in text/files | tiktoken | Read files/stdin; stdout; first tokenization may download/cache encoding data |
-| [zed-image-paste](zed-image-paste) | Save a clipboard image and copy its Markdown link | macOS, osascript, pbcopy, python3; Zed task environment | Write image/directory and clipboard |
+| [zed-image-paste](zed-image-paste) | Save a clipboard image and copy its Markdown link | macOS, osascript, pbcopy; Zed task environment | Write image/directory and clipboard |

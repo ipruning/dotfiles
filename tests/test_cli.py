@@ -73,7 +73,6 @@ def test_mise_python_tasks_never_sync_dependencies_implicitly(tmp_path: Path) ->
             assert artifact["checksum"].startswith("sha256:")
     assert task_commands
     assert all("uv run " not in command for command in task_commands)
-    assert "uv run" not in (repo_root / "scripts/zsh-profile").read_text()
 
     # Exercise a real preview task from a checkout without .venv. The task must
     # use the provisioned interpreter without creating project runtime state.

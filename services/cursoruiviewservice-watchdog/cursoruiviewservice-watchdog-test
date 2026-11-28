@@ -1,50 +1,32 @@
-#!/bin/bash
-set -euo pipefail
+#!/usr/bin/env python3
+"""Lifecycle and recycle-policy tests for cursoruiviewservice-watchdog."""
 
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-cli="$script_dir/cursoruiviewservice-watchdog"
-test_root="$(mktemp -d -t cursoruiviewservice-watchdog-test)"
-fake_bin="$test_root/fake-bin"
-state="$test_root/fake-state"
-expected_executable='/System/Library/PrivateFrameworks/TextInputUIMacHelper.framework/Versions/A/XPCServices/CursorUIViewService.xpc/Contents/MacOS/CursorUIViewService'
+from __future__ import annotations
 
-cleanup() { rm -rf "$test_root"; }
-trap cleanup EXIT
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
-
-mkdir -p "$fake_bin" "$state"
-# Keep the standalone source parseable at its documented Python floor.
-mise exec -- python - "$cli" <<'PY'
 import ast
+import json
+import os
+import plistlib
+import shutil
+import subprocess
 import sys
+import tempfile
+import unittest
 from pathlib import Path
+from typing import Any
 
-ast.parse(Path(sys.argv[1]).read_text(), feature_version=(3, 11))
-PY
-bad_python_bin="$test_root/bad-python-bin"
-mkdir -p "$bad_python_bin"
-printf '#!/bin/sh\nexit 9\n' >"$bad_python_bin/python3"
-chmod +x "$bad_python_bin/python3"
-exit_code=0
-env HOME="$test_root/no-runtime" PATH="$bad_python_bin" /bin/sh "$cli" --help \
-  >"$test_root/bad-python.out" 2>"$test_root/bad-python.err" || exit_code=$?
-[[ "$exit_code" == 1 && ! -d "$test_root/no-runtime" ]] \
-  || fail 'unsupported Python was accepted or mutated host state'
-rg -q 'Python 3.11 or newer is required' "$test_root/bad-python.err" \
-  || fail 'unsupported Python failure did not explain the prerequisite'
-
-printf '123\n' >"$state/service-pid"
-printf '%s\n' "$((5 * 1024 * 1024 * 1024))" >"$state/footprint"
-printf '%s\n' "$((4 * 1024 * 1024 * 1024))" >"$state/swapped"
-: >"$state/service-running"
-
-cat >"$fake_bin/uname" <<'EOF'
-#!/bin/bash
+CLI = Path(__file__).resolve().with_name("cursoruiviewservice-watchdog")
+EXPECTED_EXECUTABLE = (
+    "/System/Library/PrivateFrameworks/TextInputUIMacHelper.framework/Versions/A/"
+    "XPCServices/CursorUIViewService.xpc/Contents/MacOS/CursorUIViewService"
+)
+GIB = 1024**3
+MIB = 1024**2
+FAKES = {
+    "uname": """\
 echo Darwin
-EOF
-
-cat >"$fake_bin/ps" <<'EOF'
-#!/bin/bash
+""",
+    "ps": """\
 pid=""
 while (( $# )); do
   if [[ "$1" == -p ]]; then
@@ -61,10 +43,8 @@ if [[ -e "$FAKE_STATE/bad-process-path" ]]; then
 else
   echo "$EXPECTED_EXECUTABLE"
 fi
-EOF
-
-cat >"$fake_bin/footprint" <<'EOF'
-#!/bin/bash
+""",
+    "footprint": """\
 pid="" destination=""
 while (( $# )); do
   case "$1" in
@@ -86,12 +66,10 @@ JSON
 if [[ -e "$FAKE_STATE/replace-after-footprint" ]]; then
   rm "$FAKE_STATE/replace-after-footprint"
   old_pid="$(cat "$FAKE_STATE/service-pid")"
-  printf '%s\n' "$((old_pid + 1))" >"$FAKE_STATE/service-pid"
+  printf '%s\\n' "$((old_pid + 1))" >"$FAKE_STATE/service-pid"
 fi
-EOF
-
-cat >"$fake_bin/launchctl" <<'EOF'
-#!/bin/bash
+""",
+    "launchctl": """\
 case "${1:-}" in
   print)
     if [[ "$2" == user/*/com.apple.TextInputUI.xpc.CursorUIViewService ]]; then
@@ -102,9 +80,9 @@ case "${1:-}" in
         : >"$FAKE_STATE/stale-read"
       fi
       if [[ -e "$FAKE_STATE/service-running" ]]; then
-        printf '\tstate = running\n\tpid = %s\n' "$(cat "$FAKE_STATE/service-pid")"
+        printf '\\tstate = running\\n\\tpid = %s\\n' "$(cat "$FAKE_STATE/service-pid")"
       else
-        printf '\tstate = not running\n'
+        printf '\\tstate = not running\\n'
       fi
       exit 0
     fi
@@ -122,11 +100,9 @@ case "${1:-}" in
     ;;
   *) exit 2 ;;
 esac
-EOF
-
-cat >"$fake_bin/kill" <<'EOF'
-#!/bin/bash
-printf '%s\n' "$*" >>"$FAKE_STATE/kill-calls"
+""",
+    "kill": """\
+printf '%s\\n' "$*" >>"$FAKE_STATE/kill-calls"
 if [[ -e "$FAKE_STATE/fail-kill" ]]; then
   echo 'injected kill failure' >&2
   exit 7
@@ -134,251 +110,331 @@ fi
 [[ "$1" == -KILL && "$2" == "$(cat "$FAKE_STATE/service-pid")" ]] || exit 2
 old_pid="$(cat "$FAKE_STATE/service-pid")"
 if [[ -e "$FAKE_STATE/stale-after-kill" ]]; then
-  printf '%s\n' "$((old_pid + 1))" >"$FAKE_STATE/pending-service-pid"
+  printf '%s\\n' "$((old_pid + 1))" >"$FAKE_STATE/pending-service-pid"
   : >"$FAKE_STATE/old-process-gone"
   rm -f "$FAKE_STATE/stale-after-kill"
 else
-  printf '%s\n' "$((old_pid + 1))" >"$FAKE_STATE/service-pid"
+  printf '%s\\n' "$((old_pid + 1))" >"$FAKE_STATE/service-pid"
 fi
-printf '%s\n' "$((128 * 1024 * 1024))" >"$FAKE_STATE/footprint"
-EOF
-
-cat >"$fake_bin/osascript" <<'EOF'
-#!/bin/bash
-printf '%s\n' "${*: -1}" >>"$FAKE_STATE/probe-calls"
+printf '%s\\n' "$((128 * 1024 * 1024))" >"$FAKE_STATE/footprint"
+""",
+    "osascript": """\
+printf '%s\\n' "${*: -1}" >>"$FAKE_STATE/probe-calls"
 if [[ -e "$FAKE_STATE/probe-result" ]]; then
   cat "$FAKE_STATE/probe-result"
 else
   echo responsive
 fi
-EOF
-chmod +x "$fake_bin"/*
+""",
+}
 
-test_env=(
-  CURSORUIVIEW_WATCHDOG_TEST_ROOT="$test_root"
-  CURSORUIVIEW_WATCHDOG_LAUNCHCTL_BIN="$fake_bin/launchctl"
-  CURSORUIVIEW_WATCHDOG_FOOTPRINT_BIN="$fake_bin/footprint"
-  CURSORUIVIEW_WATCHDOG_PS_BIN="$fake_bin/ps"
-  CURSORUIVIEW_WATCHDOG_KILL_BIN="$fake_bin/kill"
-  CURSORUIVIEW_WATCHDOG_OSASCRIPT_BIN="$fake_bin/osascript"
-  CURSORUIVIEW_WATCHDOG_UNAME_BIN="$fake_bin/uname"
-  FAKE_STATE="$state"
-  EXPECTED_EXECUTABLE="$expected_executable"
-)
-home="$test_root/home"
-installed_bin="$home/.local/bin/cursoruiviewservice-watchdog"
-runtime="$home/Library/Application Support/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog"
-state_file="$home/Library/Application Support/cursoruiviewservice-watchdog/state.json"
-plist="$home/Library/LaunchAgents/com.ipruning.cursoruiviewservice-watchdog.plist"
 
-env "${test_env[@]}" "$cli" install --json >"$test_root/install-preview.json"
-mise exec -- jq -e '
-  .schema_version == 1 and .operation == "install" and .ok == true and
-  .apply == false and .auto_recycle == false and .interval_seconds == 60 and
-  .threshold_bytes == 536870912 and
-  .early_recycle_threshold_bytes == 402653184 and
-  .required_unresponsive_samples == 3
-' "$test_root/install-preview.json" >/dev/null || fail 'install preview contract is invalid'
-[[ ! -e "$installed_bin" && ! -e "$runtime" && ! -e "$plist" && ! -e "$state/agent-loaded" ]] \
-  || fail 'install preview mutated installation state'
+class SourceTest(unittest.TestCase):
+    def test_source_parses_at_the_documented_python_floor(self) -> None:
+        ast.parse(CLI.read_text(), feature_version=(3, 11))
 
-env "${test_env[@]}" "$cli" recycle --json >"$test_root/uninstalled-recycle-preview.json"
-[[ ! -e "$home" ]] || fail 'recycle preview created runtime state'
+    def test_unsupported_python_is_rejected_without_side_effects(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bad_python = root / "bad-python-bin/python3"
+            bad_python.parent.mkdir()
+            bad_python.write_text("#!/bin/sh\nexit 9\n")
+            bad_python.chmod(0o755)
+            completed = subprocess.run(
+                ["/bin/sh", str(CLI), "--help"],
+                env={"HOME": str(root / "no-runtime"), "PATH": str(bad_python.parent)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 1)
+            self.assertFalse((root / "no-runtime").exists())
+            self.assertIn("Python 3.11 or newer is required", completed.stderr)
 
-env "${test_env[@]}" "$cli" install --apply --json >"$test_root/install-monitor.json"
-plutil -extract ProgramArguments json -o - "$plist" | mise exec -- jq -e '
-  .[-2:] == ["run", "--json"] and (contains(["--apply"]) | not)
-' >/dev/null || fail 'default installation is not monitor-only'
 
-env "${test_env[@]}" "$cli" install --auto-recycle --apply --json >"$test_root/install.json"
-[[ -x "$installed_bin" && -x "$runtime" && -f "$plist" && -e "$state/agent-loaded" ]] \
-  || fail 'install did not complete the user LaunchAgent lifecycle'
-[[ "$(plutil -extract StartInterval raw -o - "$plist")" == 60 ]] \
-  || fail 'LaunchAgent interval is wrong'
-[[ "$(plutil -extract ProcessType raw -o - "$plist")" == Background ]] \
-  || fail 'LaunchAgent is not background-classified'
-plutil -extract ProgramArguments json -o - "$plist" | mise exec -- jq -e '
-  .[-3:] == ["run", "--apply", "--json"]
-' >/dev/null || fail 'LaunchAgent does not invoke the guarded run command'
+@unittest.skipUnless(sys.platform == "darwin", "the watchdog requires macOS plutil")
+class WatchdogTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="cursoruiviewservice-watchdog-test."))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        fake_bin = self.root / "fake-bin"
+        self.state = self.root / "fake-state"
+        fake_bin.mkdir()
+        self.state.mkdir()
+        for name, body in FAKES.items():
+            fake = fake_bin / name
+            fake.write_text(f"#!/bin/bash\n{body}")
+            fake.chmod(0o755)
+        self.write("service-pid", 123)
+        self.write("footprint", 5 * GIB)
+        self.write("swapped", 4 * GIB)
+        self.touch("service-running")
+        self.env = {
+            **os.environ,
+            "CURSORUIVIEW_WATCHDOG_TEST_ROOT": str(self.root),
+            "FAKE_STATE": str(self.state),
+            "EXPECTED_EXECUTABLE": EXPECTED_EXECUTABLE,
+            **{
+                f"CURSORUIVIEW_WATCHDOG_{name.upper()}_BIN": str(fake_bin / name)
+                for name in ("launchctl", "footprint", "ps", "kill", "osascript", "uname")
+            },
+        }
+        home = self.root / "home"
+        support = home / "Library/Application Support/cursoruiviewservice-watchdog"
+        self.home = home
+        self.installed_bin = home / ".local/bin/cursoruiviewservice-watchdog"
+        self.runtime = support / "cursoruiviewservice-watchdog"
+        self.state_file = support / "state.json"
+        self.plist = home / "Library/LaunchAgents/com.ipruning.cursoruiviewservice-watchdog.plist"
 
-env "${test_env[@]}" "$cli" status --json >"$test_root/status.json"
-mise exec -- jq -e '
-  .schema_version == 1 and .operation == "status" and .ok == true and
-  .installed == true and .loaded == true and .service_available == true and
-  .auto_recycle == true and .interval_seconds == 60 and
-  .cooldown_seconds == 300 and
-  .threshold_bytes == 536870912 and
-  .early_recycle_threshold_bytes == 402653184 and
-  .required_unresponsive_samples == 3 and
-  (has("minimum_idle_seconds") | not)
-' "$test_root/status.json" >/dev/null || fail 'installed status is invalid'
+    def write(self, name: str, value: object) -> None:
+        (self.state / name).write_text(f"{value}\n")
 
-exit_code=0
-env "${test_env[@]}" "$cli" check --json >"$test_root/check-high.json" || exit_code=$?
-[[ "$exit_code" == 1 && ! -e "$state_file" ]] \
-  || fail 'read-only high-footprint check mutated state or returned the wrong status'
-mise exec -- jq -e '
-  .operation == "check" and .ok == true and .high == true and
-  .footprint_bytes == 5368709120 and .swapped_bytes == 4294967296 and
-  .early_high == true and .responsiveness == "responsive" and
-  .unresponsive == false and (has("idle_seconds") | not)
-' "$test_root/check-high.json" >/dev/null || fail 'check did not report measured footprint'
+    def touch(self, name: str) -> None:
+        (self.state / name).touch()
 
-env "${test_env[@]}" "$cli" run --json >"$test_root/run-preview.json"
-mise exec -- jq -e '.apply == false and .result == "planned" and .high == true' \
-  "$test_root/run-preview.json" >/dev/null || fail 'automatic run did not preview by default'
-[[ ! -e "$state_file" && ! -e "$state/kill-calls" ]] \
-  || fail 'automatic preview mutated watchdog state'
+    def remove(self, *names: str) -> None:
+        for name in names:
+            (self.state / name).unlink(missing_ok=True)
 
-printf '%s\n' "$((400 * 1024 * 1024))" >"$state/footprint"
-printf '%s\n' 'error:-1743:not authorized' >"$state/probe-result"
-env "${test_env[@]}" "$cli" run --apply --json >"$test_root/run-probe-error.json"
-mise exec -- jq -e '
-  .result == "deferred-probe-error" and .early_high == true and
-  .high == false and .responsiveness == "error" and
-  .unresponsive_streak == 0 and (.probe_error | contains("-1743"))
-' "$test_root/run-probe-error.json" >/dev/null \
-  || fail 'responsiveness probe error was not safely deferred'
-[[ ! -e "$state/kill-calls" ]] || fail 'responsiveness probe error signaled the service'
+    def kill_calls(self) -> list[str]:
+        calls = self.state / "kill-calls"
+        return calls.read_text().splitlines() if calls.exists() else []
 
-printf '%s\n' responsive >"$state/probe-result"
-env "${test_env[@]}" "$cli" run --apply --json >"$test_root/run-early-responsive.json"
-mise exec -- jq -e '
-  .result == "healthy" and .early_high == true and .high == false and
-  .responsiveness == "responsive" and .unresponsive_streak == 0
-' "$test_root/run-early-responsive.json" >/dev/null \
-  || fail 'responsive service above the early threshold was not retained'
-[[ ! -e "$state/kill-calls" ]] || fail 'responsive service was signaled'
+    def run_cli(self, *args: str, code: int = 0) -> dict[str, Any]:
+        completed = subprocess.run(
+            [str(CLI), *args, "--json"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(completed.returncode, code, completed.stderr or completed.stdout)
+        return json.loads(completed.stdout)
 
-printf '%s\n' timeout >"$state/probe-result"
-exit_code=0
-env "${test_env[@]}" "$cli" check --json >"$test_root/check-unresponsive.json" || exit_code=$?
-[[ "$exit_code" == 1 ]] || fail 'read-only timeout check returned success'
-mise exec -- jq -e '
-  .high == false and .early_high == true and .responsiveness == "timeout" and
-  .unresponsive == true
-' "$test_root/check-unresponsive.json" >/dev/null \
-  || fail 'read-only check did not report the responsiveness timeout'
+    def assert_fields(self, document: dict[str, Any], **expected: object) -> None:
+        self.assertEqual({key: document.get(key) for key in expected}, expected)
 
-env "${test_env[@]}" "$cli" run --apply --json >"$test_root/run-timeout-1.json"
-env "${test_env[@]}" "$cli" run --apply --json >"$test_root/run-timeout-2.json"
-mise exec -- jq -e '
-  .result == "deferred-unresponsive-streak" and .responsiveness == "timeout" and
-  .unresponsive_streak == 1
-' "$test_root/run-timeout-1.json" >/dev/null || fail 'first timeout was not deferred'
-mise exec -- jq -e '
-  .result == "deferred-unresponsive-streak" and .responsiveness == "timeout" and
-  .unresponsive_streak == 2
-' "$test_root/run-timeout-2.json" >/dev/null || fail 'second timeout was not deferred'
-[[ ! -e "$state/kill-calls" ]] || fail 'fewer than three timeouts signaled the service'
+    def install(self, *flags: str) -> None:
+        self.run_cli("install", *flags, "--apply")
 
-env "${test_env[@]}" "$cli" run --apply --json >"$test_root/run-timeout-3.json"
-mise exec -- jq -e '
-  .result == "recycled" and .recycle_reason == "unresponsive" and
-  .responsiveness == "timeout" and .unresponsive_streak == 3 and
-  .old_pid == 123 and .new_pid == 124 and .new_footprint_bytes == 134217728
-' "$test_root/run-timeout-3.json" >/dev/null \
-  || fail 'three confirmed timeouts did not recycle the early-high service'
-[[ "$(wc -l <"$state/kill-calls" | tr -d ' ')" == 1 ]] \
-  || fail 'unresponsive recycle did not send exactly one signal'
-mise exec -- jq -e '
-  .last_recycle_reason == "unresponsive" and .last_probe_result == "timeout" and
-  .unresponsive_pid == null and .unresponsive_streak == 0
-' "$state_file" >/dev/null || fail 'unresponsive recycle state was not finalized'
+    def installed(self) -> bool:
+        return (
+            os.access(self.installed_bin, os.X_OK)
+            and os.access(self.runtime, os.X_OK)
+            and self.plist.is_file()
+            and (self.state / "agent-loaded").exists()
+        )
 
-rm -f "$state_file" "$state/kill-calls" "$state/probe-calls" "$state/probe-result"
-printf '%s\n' 123 >"$state/service-pid"
-printf '%s\n' "$((5 * 1024 * 1024 * 1024))" >"$state/footprint"
-: >"$state/stale-after-kill"
-env "${test_env[@]}" "$cli" run --apply --json >"$test_root/run-aggressive.json"
-mise exec -- jq -e '
-  .result == "recycled" and .old_pid == 123 and .new_pid == 124 and
-  .new_footprint_bytes == 134217728 and .recycle_reason == "hard-threshold" and
-  .responsiveness == "not-required" and (has("high_streak") | not)
-' "$test_root/run-aggressive.json" >/dev/null \
-  || fail 'first high sample was not recycled across stale launchd state'
-[[ "$(wc -l <"$state/kill-calls" | tr -d ' ')" == 1 ]] \
-  || fail 'aggressive recycle did not send exactly one signal'
-rg -q '^-KILL 123$' "$state/kill-calls" \
-  || fail 'aggressive recycle did not signal the verified PID'
+    def plist_data(self) -> dict[str, Any]:
+        return plistlib.loads(self.plist.read_bytes())
 
-rm -f "$state_file"
-printf '%s\n' "$((5 * 1024 * 1024 * 1024))" >"$state/footprint"
-: >"$state/replace-after-footprint"
-env "${test_env[@]}" "$cli" run --apply --json >"$test_root/run-race.json"
-mise exec -- jq -e '
-  .result == "deferred-service-changed" and .current_pid == 125 and
-  (has("high_streak") | not)
-' "$test_root/run-race.json" >/dev/null || fail 'service replacement race was not deferred'
-[[ "$(wc -l <"$state/kill-calls" | tr -d ' ')" == 1 ]] \
-  || fail 'service replacement race signaled a changed PID'
+    def test_previews_have_no_effects_and_default_install_is_monitor_only(self) -> None:
+        preview = self.run_cli("install")
+        self.assert_fields(
+            preview,
+            schema_version=1,
+            operation="install",
+            ok=True,
+            apply=False,
+            auto_recycle=False,
+            interval_seconds=60,
+            threshold_bytes=512 * MIB,
+            early_recycle_threshold_bytes=384 * MIB,
+            required_unresponsive_samples=3,
+        )
+        self.assertFalse(self.installed_bin.exists() or self.runtime.exists())
+        self.assertFalse(self.plist.exists() or (self.state / "agent-loaded").exists())
 
-env "${test_env[@]}" "$cli" run --apply --json >"$test_root/run-recycled.json"
-mise exec -- jq -e '
-  .result == "recycled" and .old_pid == 125 and .new_pid == 126 and
-  .new_footprint_bytes == 134217728 and (has("high_streak") | not)
-' "$test_root/run-recycled.json" >/dev/null || fail 'guarded recycle was not verified'
-[[ "$(wc -l <"$state/kill-calls" | tr -d ' ')" == 2 ]] \
-  || fail 'verified recycle did not send exactly one additional signal'
-rg -q '^-KILL 125$' "$state/kill-calls" \
-  || fail 'recycle did not signal the launchd-verified PID'
+        self.run_cli("recycle")
+        self.assertFalse(self.home.exists(), "recycle preview created runtime state")
 
-printf '%s\n' "$((5 * 1024 * 1024 * 1024))" >"$state/footprint"
-env "${test_env[@]}" "$cli" run --apply --json >"$test_root/run-cooldown.json"
-mise exec -- jq -e '.result == "deferred-cooldown" and .cooldown_remaining_seconds > 0' \
-  "$test_root/run-cooldown.json" >/dev/null || fail 'cooldown did not suppress repeat recycling'
-[[ "$(wc -l <"$state/kill-calls" | tr -d ' ')" == 2 ]] \
-  || fail 'cooldown allowed a repeat signal'
+        self.install()
+        arguments = self.plist_data()["ProgramArguments"]
+        self.assertEqual(arguments[-2:], ["run", "--json"])
+        self.assertNotIn("--apply", arguments)
 
-env "${test_env[@]}" "$cli" recycle --json >"$test_root/recycle-preview.json"
-mise exec -- jq -e '
-  .operation == "recycle" and .apply == false and .result == "planned" and
-  .action == "kill -KILL"
-' "$test_root/recycle-preview.json" >/dev/null || fail 'manual recycle did not preview by default'
-[[ "$(wc -l <"$state/kill-calls" | tr -d ' ')" == 2 ]] \
-  || fail 'manual preview changed the service'
+    def test_auto_recycle_install_status_and_uninstall(self) -> None:
+        self.install("--auto-recycle")
+        self.assertTrue(self.installed())
+        plist = self.plist_data()
+        self.assertEqual(plist["StartInterval"], 60)
+        self.assertEqual(plist["ProcessType"], "Background")
+        self.assertEqual(plist["ProgramArguments"][-3:], ["run", "--apply", "--json"])
 
-env "${test_env[@]}" "$cli" recycle --apply --json >"$test_root/recycle-applied.json"
-mise exec -- jq -e '.apply == true and .result == "recycled" and .new_pid == 127' \
-  "$test_root/recycle-applied.json" >/dev/null || fail 'explicit manual recycle was not verified'
+        status = self.run_cli("status")
+        self.assert_fields(
+            status,
+            schema_version=1,
+            operation="status",
+            ok=True,
+            installed=True,
+            loaded=True,
+            service_available=True,
+            auto_recycle=True,
+            interval_seconds=60,
+            cooldown_seconds=300,
+            threshold_bytes=512 * MIB,
+            early_recycle_threshold_bytes=384 * MIB,
+            required_unresponsive_samples=3,
+        )
+        self.assertNotIn("minimum_idle_seconds", status)
 
-rm -f "$state_file"
-printf '%s\n' "$((5 * 1024 * 1024 * 1024))" >"$state/footprint"
-: >"$state/fail-kill"
-exit_code=0
-env "${test_env[@]}" "$cli" run --apply --json >"$test_root/recycle-failed.json" || exit_code=$?
-[[ "$exit_code" == 1 ]] || fail 'kill failure returned success'
-mise exec -- jq -e '
-  .operation == "run" and .ok == false and .apply == true and
-  (.error | contains("injected kill failure"))
-' "$test_root/recycle-failed.json" >/dev/null || fail 'kill failure lost its JSON error contract'
-rm -f "$state/fail-kill"
+        self.run_cli("run", "--apply")
+        self.assert_fields(self.run_cli("uninstall"), apply=False, result="planned", loaded=True)
+        self.assertTrue(self.installed())
+        uninstalled = self.run_cli("uninstall", "--apply")
+        self.assert_fields(uninstalled, operation="uninstall", apply=True, installed=False)
+        self.assertFalse(self.installed_bin.exists() or self.runtime.exists())
+        self.assertFalse(self.plist.exists() or (self.state / "agent-loaded").exists())
+        self.assertTrue(self.state_file.is_file(), "uninstall discarded watchdog history")
 
-: >"$state/bad-process-path"
-exit_code=0
-env "${test_env[@]}" "$cli" check --json >"$test_root/bad-identity.json" || exit_code=$?
-[[ "$exit_code" == 1 ]] || fail 'unexpected executable identity returned success'
-mise exec -- jq -e '.ok == false and (.error | contains("unexpected executable"))' \
-  "$test_root/bad-identity.json" >/dev/null || fail 'identity failure was not diagnosed'
-rm -f "$state/bad-process-path"
+    def test_read_only_check_and_run_preview(self) -> None:
+        check = self.run_cli("check", code=1)
+        self.assertFalse(self.state_file.exists())
+        self.assert_fields(
+            check,
+            operation="check",
+            ok=True,
+            high=True,
+            footprint_bytes=5 * GIB,
+            swapped_bytes=4 * GIB,
+            early_high=True,
+            responsiveness="responsive",
+            unresponsive=False,
+        )
+        self.assertNotIn("idle_seconds", check)
 
-rm -f "$state/service-running"
-env "${test_env[@]}" "$cli" check --json >"$test_root/not-running.json"
-mise exec -- jq -e '.ok == true and .running == false and .high == false' \
-  "$test_root/not-running.json" >/dev/null || fail 'on-demand stopped state was treated as unhealthy'
-: >"$state/service-running"
+        self.assert_fields(self.run_cli("run"), apply=False, result="planned", high=True)
+        self.assertFalse(self.state_file.exists() or self.kill_calls())
 
-env "${test_env[@]}" "$cli" uninstall --json >"$test_root/uninstall-preview.json"
-mise exec -- jq -e '.apply == false and .result == "planned" and .loaded == true' \
-  "$test_root/uninstall-preview.json" >/dev/null || fail 'uninstall did not preview by default'
-[[ -x "$installed_bin" && -x "$runtime" && -f "$plist" && -e "$state/agent-loaded" ]] \
-  || fail 'uninstall preview changed installation state'
+    def test_early_threshold_recycles_only_after_three_timeouts(self) -> None:
+        self.write("footprint", 400 * MIB)
+        self.write("probe-result", "error:-1743:not authorized")
+        deferred = self.run_cli("run", "--apply")
+        self.assert_fields(
+            deferred,
+            result="deferred-probe-error",
+            early_high=True,
+            high=False,
+            responsiveness="error",
+            unresponsive_streak=0,
+        )
+        self.assertIn("-1743", deferred["probe_error"])
+        self.assertEqual(self.kill_calls(), [])
 
-env "${test_env[@]}" "$cli" uninstall --apply --json >"$test_root/uninstall.json"
-[[ ! -e "$installed_bin" && ! -e "$runtime" && ! -e "$plist" && ! -e "$state/agent-loaded" ]] \
-  || fail 'uninstall left managed installation state'
-[[ -f "$state_file" ]] || fail 'uninstall discarded watchdog history'
-mise exec -- jq -e '.operation == "uninstall" and .apply == true and .installed == false' \
-  "$test_root/uninstall.json" >/dev/null || fail 'uninstall output is invalid'
+        self.write("probe-result", "responsive")
+        self.assert_fields(
+            self.run_cli("run", "--apply"),
+            result="healthy",
+            early_high=True,
+            high=False,
+            responsiveness="responsive",
+            unresponsive_streak=0,
+        )
+        self.assertEqual(self.kill_calls(), [])
 
-echo 'cursoruiviewservice-watchdog tests passed'
+        self.write("probe-result", "timeout")
+        self.assert_fields(
+            self.run_cli("check", code=1),
+            high=False,
+            early_high=True,
+            responsiveness="timeout",
+            unresponsive=True,
+        )
+        for streak in (1, 2):
+            self.assert_fields(
+                self.run_cli("run", "--apply"),
+                result="deferred-unresponsive-streak",
+                responsiveness="timeout",
+                unresponsive_streak=streak,
+            )
+        self.assertEqual(self.kill_calls(), [])
+
+        self.assert_fields(
+            self.run_cli("run", "--apply"),
+            result="recycled",
+            recycle_reason="unresponsive",
+            responsiveness="timeout",
+            unresponsive_streak=3,
+            old_pid=123,
+            new_pid=124,
+            new_footprint_bytes=128 * MIB,
+        )
+        self.assertEqual(self.kill_calls(), ["-KILL 123"])
+        self.assert_fields(
+            json.loads(self.state_file.read_text()),
+            last_recycle_reason="unresponsive",
+            last_probe_result="timeout",
+            unresponsive_pid=None,
+            unresponsive_streak=0,
+        )
+
+    def test_hard_threshold_recycle_race_cooldown_and_manual_recycle(self) -> None:
+        self.touch("stale-after-kill")
+        aggressive = self.run_cli("run", "--apply")
+        self.assert_fields(
+            aggressive,
+            result="recycled",
+            old_pid=123,
+            new_pid=124,
+            new_footprint_bytes=128 * MIB,
+            recycle_reason="hard-threshold",
+            responsiveness="not-required",
+        )
+        self.assertNotIn("high_streak", aggressive)
+        self.assertEqual(self.kill_calls(), ["-KILL 123"])
+
+        self.state_file.unlink()
+        self.write("footprint", 5 * GIB)
+        self.touch("replace-after-footprint")
+        race = self.run_cli("run", "--apply")
+        self.assert_fields(race, result="deferred-service-changed", current_pid=125)
+        self.assertNotIn("high_streak", race)
+        self.assertEqual(len(self.kill_calls()), 1)
+
+        recycled = self.run_cli("run", "--apply")
+        self.assert_fields(
+            recycled, result="recycled", old_pid=125, new_pid=126, new_footprint_bytes=128 * MIB
+        )
+        self.assertNotIn("high_streak", recycled)
+        self.assertEqual(self.kill_calls(), ["-KILL 123", "-KILL 125"])
+
+        self.write("footprint", 5 * GIB)
+        cooldown = self.run_cli("run", "--apply")
+        self.assertEqual(cooldown["result"], "deferred-cooldown")
+        self.assertGreater(cooldown["cooldown_remaining_seconds"], 0)
+        self.assertEqual(len(self.kill_calls()), 2)
+
+        self.assert_fields(
+            self.run_cli("recycle"),
+            operation="recycle",
+            apply=False,
+            result="planned",
+            action="kill -KILL",
+        )
+        self.assertEqual(len(self.kill_calls()), 2)
+        self.assert_fields(
+            self.run_cli("recycle", "--apply"), apply=True, result="recycled", new_pid=127
+        )
+
+    def test_failures_and_stopped_service(self) -> None:
+        self.touch("fail-kill")
+        failed = self.run_cli("run", "--apply", code=1)
+        self.assert_fields(failed, operation="run", ok=False, apply=True)
+        self.assertIn("injected kill failure", failed["error"])
+        self.remove("fail-kill")
+
+        self.touch("bad-process-path")
+        identity = self.run_cli("check", code=1)
+        self.assertFalse(identity["ok"])
+        self.assertIn("unexpected executable", identity["error"])
+        self.remove("bad-process-path")
+
+        self.remove("service-running")
+        self.assert_fields(self.run_cli("check"), ok=True, running=False, high=False)
+
+
+if __name__ == "__main__":
+    unittest.main()

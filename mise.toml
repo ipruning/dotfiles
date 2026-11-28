@@ -94,7 +94,7 @@ run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.inventory "$@"'
 
 [tasks.zsh-profile]
 description = "Profile Zsh startup time"
-run = 'scripts/zsh-profile "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.zsh_profile "$@"'
 
 [tasks.lint]
 description = "Inspect repository paths, mappings, and symlinks"
@@ -123,13 +123,16 @@ run = "pytest"
 [tasks.test-services]
 description = "Run the service test suites (macOS only)"
 run = """
+set -e
 if [ "$(uname)" != Darwin ]; then
   echo "skipped: service suites are macOS-only"
   exit 0
 fi
-./services/macos-session-health/macos-session-health-test
-./services/macos-maxfiles/macos-maxfiles-test
-./services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog-test
+python="${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python"
+"$python" services/macos-session-health/macos-session-health-notification-test.py
+"$python" services/macos-session-health/macos-session-health-test
+"$python" services/macos-maxfiles/macos-maxfiles-test
+"$python" services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog-test
 """
 
 [tasks.typecheck]
