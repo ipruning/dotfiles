@@ -3,7 +3,6 @@ tap "catoncat/sherlog", trusted: true
 tap "charmbracelet/tap", trusted: true
 tap "cirruslabs/cli", trusted: true
 tap "docker/tap", trusted: true
-tap "entireio/tap", trusted: true
 tap "furkankly/tap"
 tap "henrygd/beszel", trusted: true
 tap "kitlangton/tap"
@@ -11,19 +10,18 @@ tap "longbridge/tap", trusted: true
 tap "mobile-dev-inc/tap"
 tap "netbirdio/tap"
 tap "nikitabobko/tap", trusted: true
-tap "nkzw-tech/tap", trusted: { casks: ["codiff"] }
 tap "openai/tools", trusted: true
 tap "parallel-web/tap"
 tap "pgrundev/tap"
 tap "psviderski/tap", trusted: true
-tap "rjyo/moshi", trusted: true
-tap "s2-streamstore/s2"
 tap "simonbs/brrr-cli", "https://github.com/simonbs/brrr-cli.git", trusted: true
 tap "steipete/tap", trusted: true
 # Static analysis and lint tool, for (ba)sh scripts
 brew "shellcheck"
 # Static checker for GitHub Actions workflow files
 brew "actionlint"
+# Download with resuming and segmented downloading
+brew "aria2"
 # Code searching, linting, rewriting
 brew "ast-grep"
 # Linter and formatter to improve copywriting, correct spaces, words between CJK
@@ -52,10 +50,10 @@ brew "eza"
 brew "fd"
 # Play, record, convert, and stream select audio and video codecs
 brew "ffmpeg"
+# Lock file during command
+brew "flock"
 # Command-line fuzzy finder written in Go
 brew "fzf"
-# GitHub command-line tool
-brew "gh"
 # Git extension for versioning large files
 brew "git-lfs"
 # TUI Git client inspired by Magit
@@ -76,16 +74,18 @@ brew "jq"
 brew "just"
 # Modern load testing tool, using Go and JavaScript
 brew "k6"
+# LLVM's OpenMP runtime library
+brew "libomp"
 # Extremely fast file and directory name linter
 brew "ls-lint"
-# Fast, flexible, config-based cli for linting Markdown/CommonMark files
-brew "markdownlint-cli2"
+# Package manager for the Lua programming language
+brew "luarocks"
+# Mac App Store command-line interface
+brew "mas"
 # Create modern online books from Markdown files
 brew "mdbook"
 # Deep clean and optimize your Mac
 brew "mole"
-# Remote terminal application
-brew "mosh"
 # Jq-like command-line tool for markdown processing
 brew "mq"
 # Open source relational database management system
@@ -116,8 +116,6 @@ brew "rclone"
 brew "rip2"
 # Search tool like grep and The Silver Searcher
 brew "ripgrep"
-# Prevent committing secret keys into your source code
-brew "ripsecrets"
 # CLI proxy to minimize LLM token consumption
 brew "rtk"
 # Semantic version control CLI with entity-level diffs and blame
@@ -133,7 +131,7 @@ brew "tailcat"
 # General purpose fuzzy finder TUI
 brew "television"
 # Command-line interface for running and interacting with Temporal Server and UI
-brew "temporal", restart_service: :changed
+brew "temporal"
 # Terminal multiplexer
 brew "tmux"
 # Program that allows you to count code, quickly
@@ -146,12 +144,16 @@ brew "try-rs"
 brew "typos-cli"
 # Markup-based typesetting system
 brew "typst"
+# Your CLI home video recorder
+brew "vhs"
 # Modern watch command
 brew "viddy"
 # Command-line tool to install and switch between multiple versions of Xcode
 brew "xcodes"
 # Friendly and fast tool for sending HTTP requests
 brew "xh"
+# Linter for YAML files
+brew "yamllint"
 # Blazing fast terminal file manager written in Rust, based on async I/O
 brew "yazi"
 # Process YAML, JSON, XML, CSV and properties documents from the CLI
@@ -164,8 +166,6 @@ brew "catoncat/sherlog/sherlog"
 brew "charmbracelet/tap/crush"
 # Non-interactive ssh password auth Files
 brew "cirruslabs/cli/sshpass"
-# Run macOS and Linux VMs on Apple Hardware
-brew "cirruslabs/cli/tart", trusted: true
 # Watch a Claude Code session as a live flow graph
 brew "furkankly/tap/zoetrope", trusted: true
 # Agent for Beszel, a lightweight server monitoring platform.
@@ -176,16 +176,14 @@ brew "kitlangton/tap/ghui", trusted: true
 brew "mobile-dev-inc/tap/maestro", trusted: true
 # Netbird project.
 brew "netbirdio/tap/netbird", trusted: true
+# Run macOS and Linux VMs on Apple Hardware
+brew "openai/tools/tart", trusted: true
 # In-database observability for PostgreSQL
 brew "pgrundev/tap/pgbot", trusted: true
 # Terminal UI that watches all your Postgres databases at once
 brew "pgrundev/tap/pgterm", trusted: true
 # Uncloud CLI
 brew "psviderski/tap/uncloud"
-# Portable daemon + CLI that bridges AI coding agents to the Moshi mobile app
-brew "rjyo/moshi/moshi-hook"
-# CLI for S2
-brew "s2-streamstore/s2/s2", trusted: true
 # Webhook notifications for Claude Code and Codex
 brew "simonbs/brrr-cli/brrr"
 # Send and read iMessage / SMS from the terminal
@@ -198,6 +196,10 @@ cask "1password-cli@beta"
 cask "1password@beta"
 # AeroSpace is an i3-like tiling window manager for macOS
 cask "nikitabobko/tap/aerospace"
+# Command-line tools for building and debugging Android apps
+cask "android-commandlinetools"
+# Android SDK component
+cask "android-platform-tools"
 # Display management tool
 cask "betterdisplay"
 cask "font-maple-mono-nf-cn"
@@ -227,10 +229,36 @@ cask "boldsoftware/tap/shelley"
 cask "squirrel-app"
 # Menu bar manager
 cask "thaw"
+# Install and switch between multiple versions of Xcode
+cask "xcodes-app"
 # Multiplayer code editor
 cask "zed"
+mas "1Password for Safari", id: 1569813296
+mas "brrr", id: 6755617665
+mas "Compressor", id: 6746516157
+mas "Developer", id: 640199958
+mas "Final Cut Pro", id: 1631624924
+mas "GarageBand", id: 682658836
+mas "Immersive Translate", id: 6447957425
+mas "iMovie", id: 408981434
+mas "Keynote", id: 409183694
+mas "Keynote", id: 361285480
+mas "Logic Pro", id: 1615087040
+mas "MainStage", id: 6746637089
+mas "Motion", id: 6746637149
+mas "Pixelmator Pro", id: 6746662575
+mas "SenPlayer", id: 6443975850
+mas "Surfingkeys", id: 1609752330
+mas "Tampermonkey", id: 6738342400
+mas "TestFlight", id: 899247664
+mas "Things", id: 904280696
+mas "uBlock Origin Lite", id: 6745342698
+mas "Xcode", id: 497799835
+go "golang.org/x/perf/cmd/benchstat"
 go "cmd/go"
 go "cmd/gofmt"
+go "github.com/egoist/mygo/plugins/automation/cmd/mygo-automation"
 cargo "cargo-nextest"
 cargo "dotslash"
+cargo "git-cow"
 cargo "mdbook-mermaid"

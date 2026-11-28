@@ -3,6 +3,7 @@
 1Password for Safari
 AeroSpace
 Amp
+Antigravity
 BetterDisplay
 Blender
 brrr
@@ -11,15 +12,17 @@ Capture One
 ChatGPT
 Claude
 Claude Science
-CodexBar
+Colab Playground
 Compressor Creator Studio
 Contexts
 CrystalFetch
 DBX
 Delta
+Developer
 DEVONthink
 Discord
 Eagle
+exe.dev
 Final Cut Pro Creator Studio
 GarageBand
 Ghostty
@@ -43,16 +46,20 @@ Linear
 LinearMouse
 Logic Pro Creator Studio
 Longbridge
+magpie
 MainStage Creator Studio
 Mos
-Moshi
+Moshi Go
 Motion Creator Studio
 MyCard
+Omni
 OrbStack
 Pixelmator Pro Creator Studio
 qBittorrent
 QQ
 Raycast
+Rex
+RN Ops
 Roam Research
 Safari
 SenPlayer
@@ -61,16 +68,22 @@ Slack
 SmartSet
 Surfingkeys
 Surge
+T3 Code (Beta)
 Tailscale
 Tampermonkey
 Telegram
+TencentMeeting
 TestFlight
 Things3
+ToDesk
 Typeless
 uBlock Origin Lite
+Voxt
 WeChat
-Xcode-27.0.0
+Xcode
+Xcodes
 YACReader
 YACReaderLibrary
 Zed
 Zotero
+企业微信
