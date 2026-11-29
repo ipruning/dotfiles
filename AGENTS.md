@@ -50,6 +50,12 @@ repository root is `DOTFILES_ROOT` in shell and `repo_root` in Python.
 
 - New command names use kebab-case. Runtime state, logs, and exported evidence
   live outside the repository.
+- Shell is only a thin wrapper: at most 20 lines, no arrays, and no string
+  processing (`${var%…}`, `${var//…}`, `=~`, sed, awk, tr, cut). Anything more
+  is a `uv run --script` Python command. Exception: the Orb bootstrap
+  `.agents/setup` installs mise before mise, uv, or a managed Python exist, so
+  it stays Bash (as do `.agents/resume` and the sourced
+  `.agents/environment.bash`).
 - A service's executable owns its CLI, installation, removal, and dynamically
   generated launchd/systemd configuration; keep its tests and runbook beside it
   and do not add a second wrapper under `commands/`. `services/macos-session-health`

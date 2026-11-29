@@ -1,33 +1,54 @@
-#!/usr/bin/env bash
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""List listening sockets once, or watch them with viddy when explicitly asked."""
 
-set -euo pipefail
-if [[ $# -eq 1 && ( $1 == -h || $1 == --help ) ]]; then
-  echo 'Usage: ports [--watch]'
-  echo 'List listening sockets once; --watch explicitly starts viddy at a one-second interval.'
-  echo 'Requires ss on Linux or lsof on macOS; watch also requires viddy.'
-  exit 0
-fi
-if (( $# > 1 )) || [[ $# -eq 1 && $1 != --watch ]]; then
-  echo 'ports: expected no arguments or --watch; use --help' >&2
-  exit 2
-fi
+from __future__ import annotations
 
-case ${OSTYPE:-} in
-  linux*) listing='ss -tulpn' ;;
-  darwin*) listing='lsof -nP -iTCP -sTCP:LISTEN' ;;
-  *) echo "ports: unsupported OS: ${OSTYPE:-unknown}" >&2; exit 1 ;;
-esac
-tool=${listing%% *}
-if ! command -v "$tool" >/dev/null 2>&1; then
-  echo "ports: required command not found: $tool" >&2
-  exit 1
-fi
-if [[ ${1:-} == --watch ]]; then
-  if ! command -v viddy >/dev/null 2>&1; then
-    echo 'ports: --watch requires viddy; omit --watch for a one-shot listing' >&2
-    exit 1
-  fi
-  exec viddy --interval 1s "$listing"
-fi
-# shellcheck disable=SC2086 # listing is a fixed command line without globs
-exec $listing
+import os
+import shutil
+import sys
+
+USAGE = """\
+Usage: ports [--watch]
+List listening sockets once; --watch explicitly starts viddy at a one-second interval.
+Requires ss on Linux or lsof on macOS; watch also requires viddy."""
+LISTINGS = {
+    "linux": ["ss", "-tulpn"],
+    "darwin": ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"],
+}
+
+
+def main(argv: list[str]) -> int:
+    if argv in (["-h"], ["--help"]):
+        print(USAGE)
+        return 0
+    if argv not in ([], ["--watch"]):
+        print("ports: expected no arguments or --watch; use --help", file=sys.stderr)
+        return 2
+    # Like Bash, an inherited OSTYPE selects the platform.
+    ostype = os.environ.get("OSTYPE") or sys.platform
+    listing = next(
+        (command for prefix, command in LISTINGS.items() if ostype.startswith(prefix)),
+        None,
+    )
+    if listing is None:
+        print(f"ports: unsupported OS: {ostype}", file=sys.stderr)
+        return 1
+    if shutil.which(listing[0]) is None:
+        print(f"ports: required command not found: {listing[0]}", file=sys.stderr)
+        return 1
+    if argv == ["--watch"]:
+        if shutil.which("viddy") is None:
+            print(
+                "ports: --watch requires viddy; omit --watch for a one-shot listing",
+                file=sys.stderr,
+            )
+            return 1
+        os.execvp("viddy", ["viddy", "--interval", "1s", " ".join(listing)])
+    return os.execvp(listing[0], listing)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

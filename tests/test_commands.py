@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 import re
@@ -550,7 +551,7 @@ def test_link_rejects_non_exact_fzf_selection(tmp_path: Path) -> None:
 
 def test_pi_tmux_requires_git(tmp_path: Path) -> None:
     completed = subprocess.run(
-        ["/bin/bash", BIN / "pi-tmux"],
+        [sys.executable, BIN / "pi-tmux"],
         cwd=tmp_path,
         env={**os.environ, "PATH": ""},
         capture_output=True,
@@ -643,7 +644,9 @@ def test_amp_ghostty_passes_quoted_commands_as_argv(
         "SCRIPT_LOG": str(script_log),
     }
 
-    completed = subprocess.run([BIN / "amp-ghostty", directory], env=env, check=False)
+    completed = subprocess.run(
+        [sys.executable, BIN / "amp-ghostty", directory], env=env, check=False
+    )
 
     assert completed.returncode == 0
     argv = [os.fsdecode(value) for value in argv_log.read_bytes().split(b"\0")[:-1]]
@@ -675,8 +678,13 @@ def test_amp_ghostty_passes_quoted_commands_as_argv(
     reason="Ghostty AppleScript compilation requires its installed macOS dictionary",
 )
 def test_amp_ghostty_applescript_compiles(tmp_path: Path) -> None:
-    source = (BIN / "amp-ghostty").read_text()
-    applescript = source.split("<<'APPLESCRIPT'\n", 1)[1].rsplit("\nAPPLESCRIPT", 1)[0]
+    tree = ast.parse((BIN / "amp-ghostty").read_text())
+    applescript = next(
+        ast.literal_eval(node.value)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "APPLESCRIPT" for t in node.targets)
+    )
     completed = subprocess.run(
         ["/usr/bin/osacompile", "-o", str(tmp_path / "compiled.scpt")],
         input=applescript,
@@ -689,25 +697,27 @@ def test_amp_ghostty_applescript_compiles(tmp_path: Path) -> None:
 
 
 SHELL_COMMANDS = [
-    "amp-ghostty",
     "c",
     "d",
     "dateutc",
     "g",
     "o",
     "p",
-    "pi-tmux",
-    "ports",
     "repoprompt",
 ]
+# Python ports of former shell commands keep their exact argument contract.
+STRICT_PYTHON_COMMANDS = ["amp-ghostty", "pi-tmux", "ports"]
 PYTHON_COMMANDS = [
+    "amp-ghostty",
     "autocorrect-text",
     "chatgpt",
     "get-codex-dump",
     "get-transcript",
     "link",
     "pi-session-export",
+    "pi-tmux",
     "pmt",
+    "ports",
     "scratch",
     "skillshare-source",
     "ttok",
@@ -826,7 +836,7 @@ def test_python_help_has_no_command_effects(tmp_path: Path, command: str) -> Non
     _assert_no_discovery_effects(tmp_path, log)
 
 
-@pytest.mark.parametrize("command", ["chatgpt", "pmt", "ttok"])
+@pytest.mark.parametrize("command", ["chatgpt", "pmt", "ttok", *STRICT_PYTHON_COMMANDS])
 def test_python_short_help_has_no_command_effects(tmp_path: Path, command: str) -> None:
     env, log = _discovery_environment(tmp_path)
     completed = subprocess.run(
@@ -845,14 +855,23 @@ def test_python_short_help_has_no_command_effects(tmp_path: Path, command: str) 
     _assert_no_discovery_effects(tmp_path, log)
 
 
-@pytest.mark.parametrize("command", [c for c in SHELL_COMMANDS if c not in {"d", "g"}])
+def _invocation(command: str) -> list[str | Path]:
+    if command in PYTHON_COMMANDS:
+        return [sys.executable, BIN / command]
+    return [BIN / command]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [c for c in SHELL_COMMANDS if c not in {"d", "g"}] + STRICT_PYTHON_COMMANDS,
+)
 @pytest.mark.parametrize("args", [["--invalid"], ["--help", "extra"]])
-def test_shell_rejected_arguments_have_no_effects(
+def test_rejected_arguments_have_no_effects(
     tmp_path: Path, command: str, args: list[str]
 ) -> None:
     env, log = _discovery_environment(tmp_path)
     completed = subprocess.run(
-        [BIN / command, *args],
+        [*_invocation(command), *args],
         env=env,
         cwd=tmp_path / "work",
         input="must not copy this\n",
@@ -874,6 +893,9 @@ def test_shell_rejected_arguments_have_no_effects(
         ("o", ["one", "two"]),
         ("o", [""]),
         ("ports", ["--watch", "extra"]),
+        ("amp-ghostty", ["one", "two"]),
+        ("amp-ghostty", [""]),
+        ("amp-ghostty", ["-"]),
     ],
 )
 def test_rejected_operands_have_no_effects(
@@ -881,7 +903,7 @@ def test_rejected_operands_have_no_effects(
 ) -> None:
     env, log = _discovery_environment(tmp_path)
     completed = subprocess.run(
-        [BIN / command, *args],
+        [*_invocation(command), *args],
         env=env,
         cwd=tmp_path / "work",
         capture_output=True,
@@ -911,7 +933,7 @@ def test_ports_only_watches_when_explicit(
     if not has_viddy:
         (tmp_path / "bin/viddy").unlink()
     completed = subprocess.run(
-        [BIN / "ports", *(["--watch"] if watch else [])],
+        [sys.executable, BIN / "ports", *(["--watch"] if watch else [])],
         env={**env, "OSTYPE": ostype},
         capture_output=True,
         text=True,
@@ -997,7 +1019,7 @@ def test_pi_tmux_attaches_or_switches_to_existing_session(
     )
     session = _session_for(tmp_path)
     completed = subprocess.run(
-        [BIN / "pi-tmux"],
+        [sys.executable, BIN / "pi-tmux"],
         cwd=tmp_path,
         env={
             **os.environ,
@@ -1030,7 +1052,7 @@ def test_ports_missing_listing_tool_does_not_launch_watcher(
     env, log = _discovery_environment(tmp_path)
     (tmp_path / "bin" / tool).unlink()
     completed = subprocess.run(
-        [BIN / "ports", "--watch"],
+        [sys.executable, BIN / "ports", "--watch"],
         env={**env, "OSTYPE": ostype},
         capture_output=True,
         text=True,
@@ -1140,3 +1162,124 @@ def test_autocorrect_text_uses_cli_and_converts_quotes(tmp_path: Path) -> None:
     )
     assert missing.returncode != 0
     assert "autocorrect CLI is not installed" in missing.stderr
+
+
+@pytest.mark.parametrize(
+    "ostype,args,expected",
+    [
+        ("darwin", [], "open ."),
+        ("darwin25", ["./-dash"], "open ./-dash"),
+        ("linux-gnu", ["https://example.com"], "xdg-open https://example.com"),
+    ],
+)
+def test_o_opens_target_with_platform_opener(
+    tmp_path: Path, ostype: str, args: list[str], expected: str
+) -> None:
+    env, log = _discovery_environment(tmp_path)
+    completed = subprocess.run(
+        [BIN / "o", *args],
+        env={**env, "OSTYPE": ostype},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert log.read_text().splitlines() == [expected]
+
+
+def test_o_rejects_unsupported_os(tmp_path: Path) -> None:
+    env, log = _discovery_environment(tmp_path)
+    completed = subprocess.run(
+        [BIN / "o"],
+        env={**env, "OSTYPE": "msys"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+
+    assert completed.returncode == 1
+    assert completed.stderr == "o: unsupported OS: msys\n"
+    assert not log.exists()
+
+
+@pytest.mark.parametrize(
+    "command,tools,expected",
+    [
+        ("c", ["pbcopy", "xclip"], "pbcopy "),
+        ("c", ["putclip"], "putclip "),
+        ("c", ["wl-copy"], "wl-copy "),
+        ("p", ["pbpaste", "xclip"], "pbpaste -Prefer txt"),
+        ("p", ["xclip", "wl-paste"], "xclip -selection clipboard -o"),
+        ("p", ["getclip"], "getclip "),
+        ("c", [], None),
+        ("p", [], None),
+    ],
+)
+def test_clipboard_commands_fall_back_in_order(
+    tmp_path: Path, command: str, tools: list[str], expected: str | None
+) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    log = tmp_path / "clip.log"
+    for tool in tools:
+        _write_executable(
+            fake_bin / tool,
+            '#!/bin/bash\nprintf \'%s\\n\' "${0##*/} $*" >>"$CLIP_LOG"\n',
+        )
+    completed = subprocess.run(
+        ["/bin/bash", BIN / command],
+        input="hello",
+        env={"PATH": str(fake_bin), "CLIP_LOG": str(log)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    if expected is None:
+        assert completed.returncode == 1
+        assert "no clipboard tool found" in completed.stderr
+        assert not log.exists()
+    else:
+        assert completed.returncode == 0, completed.stderr
+        assert log.read_text().splitlines() == [expected]
+
+
+def test_pi_tmux_creates_missing_session_and_window(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    log = tmp_path / "tmux.log"
+    _write_executable(
+        fake_bin / "tmux",
+        '#!/bin/bash\nprintf \'%s\\n\' "$*" >>"$TMUX_LOG"\n'
+        "if [[ $1 == has-session || $1 == list-windows ]]; then exit 1; fi\n",
+    )
+    session = _session_for(tmp_path)
+    directory = str(tmp_path.resolve())
+    completed = subprocess.run(
+        [sys.executable, BIN / "pi-tmux"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "TMUX": "",
+            "TMUX_LOG": str(log),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    pi = 'zsh -i -c "pi"'
+    assert log.read_text().splitlines() == [
+        f"has-session -t {session}",
+        f"new-session -d -s {session} -n pi -c {directory} {pi}",
+        f"list-windows -t {session} -F #W",
+        f"new-window -t {session} -n pi -c {directory} {pi}",
+        f"select-window -t {session}:pi",
+        f"attach -t {session}",
+    ]

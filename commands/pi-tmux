@@ -1,37 +1,78 @@
-#!/usr/bin/env bash
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""Create or attach to a Pi tmux session for the current directory."""
 
-set -euo pipefail
-if [[ $# -eq 1 && ( $1 == -h || $1 == --help ) ]]; then
-  echo 'Usage: pi-tmux'
-  echo 'Create or attach to a Pi tmux session for the current directory (requires git, tmux, zsh, pi).'
-  exit 0
-fi
-if (( $# != 0 )); then
-  echo 'pi-tmux: no arguments accepted; use --help' >&2
-  exit 2
-fi
+from __future__ import annotations
 
-if ! command -v git >/dev/null 2>&1; then
-  echo 'pi-tmux: git is required to derive a stable session ID' >&2
-  exit 127
-fi
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
-# Session name: "<sanitized basename>-<first 8 hex of the path's git blob hash>".
-pwd_abs="$(pwd -P)"
-base="$(basename "$pwd_abs" | tr -cs '[:alnum:]' '_' | sed 's/^_//; s/_$//')"
-hash="$(printf '%s' "$pwd_abs" | git hash-object --stdin | cut -c1-8)"
-session="$base-$hash"
+USAGE = """\
+Usage: pi-tmux
+Create or attach to a Pi tmux session for the current directory (requires git, tmux, zsh, pi)."""
+PI_COMMAND = 'zsh -i -c "pi"'
 
-tmux has-session -t "$session" 2>/dev/null || \
-  tmux new-session -d -s "$session" -n pi -c "$pwd_abs" 'zsh -i -c "pi"' || true
 
-tmux list-windows -t "$session" -F '#W' 2>/dev/null | grep -qx pi || \
-  tmux new-window -t "$session" -n pi -c "$pwd_abs" 'zsh -i -c "pi"' || true
+def tmux(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["tmux", *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        check=False,
+    )
 
-if [ -n "${TMUX-}" ]; then
-  tmux switch-client -t "$session"
-  tmux select-window -t "$session:pi"
-else
-  tmux select-window -t "$session:pi"
-  tmux attach -t "$session"
-fi
+
+def main(argv: list[str]) -> int:
+    if argv in (["-h"], ["--help"]):
+        print(USAGE)
+        return 0
+    if argv:
+        print("pi-tmux: no arguments accepted; use --help", file=sys.stderr)
+        return 2
+    for tool, purpose in (("git", "to derive a stable session ID"), ("tmux", "")):
+        if shutil.which(tool) is None:
+            print(f"pi-tmux: {tool} is required {purpose}".rstrip(), file=sys.stderr)
+            return 127
+
+    # Session name: "<sanitized basename>-<first 8 hex of the path's git blob hash>".
+    directory = str(Path.cwd())
+    base = re.sub(r"[^0-9A-Za-z]+", "_", Path(directory).name).strip("_")
+    digest = subprocess.run(
+        ["git", "hash-object", "--stdin"],
+        input=directory,
+        stdout=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if digest.returncode != 0:
+        return digest.returncode
+    session = f"{base}-{digest.stdout[:8]}"
+
+    pi_window = ["-n", "pi", "-c", directory, PI_COMMAND]
+    if tmux("has-session", "-t", session).returncode != 0:
+        subprocess.run(
+            ["tmux", "new-session", "-d", "-s", session, *pi_window], check=False
+        )
+    windows = tmux("list-windows", "-t", session, "-F", "#W")
+    if windows.returncode != 0 or "pi" not in windows.stdout.splitlines():
+        subprocess.run(["tmux", "new-window", "-t", session, *pi_window], check=False)
+
+    select = ["select-window", "-t", f"{session}:pi"]
+    if os.environ.get("TMUX"):
+        first, last = ["switch-client", "-t", session], select
+    else:
+        first, last = select, ["attach", "-t", session]
+    if code := subprocess.run(["tmux", *first], check=False).returncode:
+        return code
+    return os.execvp("tmux", ["tmux", *last])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
