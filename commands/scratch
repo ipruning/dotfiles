@@ -1,46 +1,62 @@
-#!/usr/bin/env bash
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""Create a retained temporary file and open it in an editor."""
 
-set -euo pipefail
-if [[ $# -eq 1 && ( $1 == -h || $1 == --help ) ]]; then
-  echo 'Usage: scratch'
-  echo 'Create a temporary file and open it in VISUAL, EDITOR, or an available editor. The file is retained.'
-  exit 0
-fi
-if (( $# != 0 )); then
-  echo 'scratch: no arguments accepted; use --help' >&2
-  exit 2
-fi
+from __future__ import annotations
 
-file="$(mktemp)"
-echo "Editing $file"
+import argparse
+import os
+import shlex
+import shutil
+import sys
+import tempfile
+from pathlib import Path
 
-candidates=()
-[[ -n "${VISUAL:-}" ]] && candidates+=("$VISUAL")
-[[ -n "${EDITOR:-}" && "${EDITOR:-}" != "${VISUAL:-}" ]] && candidates+=("$EDITOR")
-candidates+=(
-  "cursor --wait"
-  "code -w"
-  "nvim"
-  "vim"
-  "vi"
-)
+FALLBACK_EDITORS = ("cursor --wait", "code -w", "nvim", "vim", "vi")
 
-for candidate in "${candidates[@]}"; do
-  read -r -a cmd <<< "$candidate"
-  exe="${cmd[0]}"
 
-  if [[ "$exe" == /* && ! -x "$exe" ]]; then
-    if resolved="$(command -v "$(basename "$exe")" 2>/dev/null)"; then
-      cmd[0]="$resolved"
-    else
-      continue
-    fi
-  elif ! command -v "$exe" >/dev/null 2>&1; then
-    continue
-  fi
+def editor_command(candidate: str) -> list[str] | None:
+    """Resolve an editor command line, or None when it cannot run here."""
+    try:
+        command = shlex.split(candidate)
+    except ValueError:
+        return None
+    if not command:
+        return None
+    executable = command[0]
+    if executable.startswith("/") and not os.access(executable, os.X_OK):
+        # A configured absolute path from another host: try the same name on PATH.
+        resolved = shutil.which(Path(executable).name)
+    else:
+        resolved = shutil.which(executable)
+    return [resolved, *command[1:]] if resolved else None
 
-  exec "${cmd[@]}" "$file"
-done
 
-echo "scratch: no usable editor found ($VISUAL/$EDITOR/cursor/code/nvim/vim/vi)" >&2
-exit 1
+def main() -> int:
+    argparse.ArgumentParser(
+        prog="scratch",
+        description=(
+            "Create a temporary file and open it in VISUAL, EDITOR, or an available "
+            "editor. The file is retained."
+        ),
+    ).parse_args()
+    descriptor, file = tempfile.mkstemp()
+    os.close(descriptor)
+    print(f"Editing {file}", flush=True)
+
+    visual, editor = os.environ.get("VISUAL", ""), os.environ.get("EDITOR", "")
+    candidates = [value for value in (visual, editor if editor != visual else "") if value]
+    for candidate in (*candidates, *FALLBACK_EDITORS):
+        if command := editor_command(candidate):
+            os.execv(command[0], [*command, file])
+    print(
+        f"scratch: no usable editor found ({visual}/{editor}/cursor/code/nvim/vim/vi)",
+        file=sys.stderr,
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

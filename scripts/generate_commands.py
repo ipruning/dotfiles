@@ -18,6 +18,51 @@ _BAKED_MISE_PATH = re.compile(
     r"(export (PATH|__MISE_ORIG_PATH)='|\s*\$env\.(PATH|__MISE_ORIG_PATH) = \(?r#')"
 )
 _STARSHIP_BINARY = re.compile(r"(/[^\s'\"()]+/starship)'? (?:prompt|time)\b")
+_STARSHIP_CONTINUATION = re.compile(
+    r'^PROMPT2="\$\(\'?(/[^\s\'"()]+/starship)\'? prompt --continuation\)"$',
+    re.MULTILINE,
+)
+
+
+def _zsh_literal(value: str) -> str:
+    """Quote a value as a zsh $'...' literal, escaping control characters."""
+    escaped = "".join(
+        "\\\\"
+        if char == "\\"
+        else "\\'"
+        if char == "'"
+        else f"\\x{ord(char):02x}"
+        if ord(char) < 0x20 or ord(char) == 0x7F
+        else char
+        for char in value
+    )
+    return f"$'{escaped}'"
+
+
+def bake_starship_continuation(spec: GenerateSpec, output: str, home: Path) -> str:
+    """Replace the per-start `starship prompt --continuation` with its output."""
+    if spec.name != "function.starship" or not (
+        match := _STARSHIP_CONTINUATION.search(output)
+    ):
+        return output
+    environment = dict(spec.environment)
+    if os.environ.get("TERM", "dumb") == "dumb" and "TERM" not in environment:
+        # Starship prints a "disabled" banner instead of a prompt under TERM=dumb,
+        # which is what agents and CI usually inherit.
+        environment["TERM"] = "xterm-256color"
+    continuation_spec = replace(
+        spec,
+        command=(match[1], "prompt", "--continuation"),
+        environment=tuple(environment.items()),
+    )
+    completed = run_command(continuation_spec, home, capture_output=True)
+    if completed.returncode != 0:
+        raise RuntimeError(command_failure_reason(completed))
+    return (
+        output[: match.start()]
+        + f"PROMPT2={_zsh_literal(completed.stdout)}"
+        + output[match.end() :]
+    )
 
 
 def guarded_activation(spec: GenerateSpec, output: str) -> str:

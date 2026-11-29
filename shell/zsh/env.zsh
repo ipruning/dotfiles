@@ -154,9 +154,15 @@ fi
 if command -v atuin >/dev/null 2>&1 && [[ -f "$GENERATED_FUNCTIONS_DIR/_atuin.zsh" ]]; then
   if [[ -z ${ATUIN_SESSION:-} || ${ATUIN_SHLVL:-} != "$SHLVL" ]]; then
     () {
-      local random_hex
-      zmodload zsh/datetime 2>/dev/null || return 0
-      random_hex=$(command -p openssl rand -hex 10 2>/dev/null) || return 0
+      # Read bytes, not characters, so each one maps to two hex digits.
+      setopt local_options no_multibyte
+      local random_bytes random_hex byte
+      zmodload zsh/datetime zsh/system 2>/dev/null || return 0
+      sysread -s 10 random_bytes </dev/urandom 2>/dev/null || return 0
+      (( ${#random_bytes} == 10 )) || return 0
+      for byte in "${(@s::)random_bytes}"; do
+        random_hex+=${(L)${(l:2::0:)$(( [##16] #byte ))}}
+      done
       [[ ${#random_hex} == 20 && $random_hex != *[^0-9a-f]* ]] || return 0
       # UUIDv7 uses 48 bits of Unix milliseconds, followed by random bits
       # with the version and variant set. Atuin reads the session timestamp.

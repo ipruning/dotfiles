@@ -74,78 +74,55 @@ def test_skillshare_source_requires_universal_target_path(
     assert "no usable targets.universal.skills.path" in missing.stderr
 
 
-def test_zsh_profile_reports_invalid_input_without_optional_gum(
-    tmp_path: Path,
+def test_zsh_profile_validates_arguments_before_tools(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    executable = repo_root / "scripts/zsh-profile"
-    tool_bin = tmp_path / "bin"
-    tool_bin.mkdir()
-    # Real bash and dirname serve the script preamble; the bare PATH keeps an
-    # optional host gum from hijacking the plain-error output this test pins.
-    import shutil as _shutil
+    from scripts import zsh_profile
 
-    for real in ("bash", "dirname"):
-        source = _shutil.which(real)
-        assert source is not None
-        (tool_bin / real).symlink_to(source)
-
-    help_result = subprocess.run(
-        [str(executable), "--help"],
-        env={"HOME": str(tmp_path), "PATH": str(tool_bin)},
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert help_result.returncode == 0
-    assert help_result.stderr == ""
-    assert "Usage: mise run zsh-profile -- [runs] [warmup]" in help_result.stdout
-
-    completed = subprocess.run(
-        [str(executable), "invalid"],
-        env={"HOME": str(tmp_path), "PATH": str(tool_bin)},
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert completed.returncode == 1
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(SystemExit) as help_exit:
+        zsh_profile.main(["--help"])
+    assert help_exit.value.code == 0
     assert (
-        completed.stderr.strip()
-        == "error: runs must be a positive integer (got: invalid)"
+        "usage: mise run zsh-profile -- [-h] [runs] [warmup]" in capsys.readouterr().out
     )
 
+    for args, diagnostic in (
+        (["1", "2", "3"], "unrecognized arguments: 3"),
+        (["0"], "must be a positive integer (got: 0)"),
+        (["invalid"], "must be a positive integer (got: invalid)"),
+        (["1", "-1"], "must be a nonnegative integer (got: -1)"),
+    ):
+        with pytest.raises(SystemExit) as rejected:
+            zsh_profile.main(args)
+        assert rejected.value.code == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert diagnostic in captured.err
 
-def test_zsh_profile_validates_arity_and_numeric_bounds_before_tools(
-    tmp_path: Path,
-) -> None:
-    executable = Path(__file__).resolve().parents[1] / "scripts/zsh-profile"
-    tool_bin = tmp_path / "bin"
-    tool_bin.mkdir()
-    import shutil as _shutil
+    assert zsh_profile.main(["1", "0"]) == 127
+    assert "missing required command(s): hyperfine zsh" in capsys.readouterr().err
 
-    for real in ("bash", "dirname"):
-        source = _shutil.which(real)
-        assert source is not None
-        (tool_bin / real).symlink_to(source)
 
-    cases = [
-        (["1", "2", "3"], 2, "Usage:"),
-        (["0"], 1, "runs must be a positive integer"),
-        (["1", "-1"], 1, "warmup must be a nonnegative integer"),
+def test_zsh_profile_reports_trace_hotspots_by_category() -> None:
+    from scripts.zsh_profile import parse_trace, render_profile
+
+    times = parse_trace([
+        "+1.000> source /x/_starship.zsh",
+        "noise without a timestamp",
+        "+1.008> compinit -i -C",
+        "+1.010> echo done",
+    ])
+    assert [command for _, command in times] == [
+        "source /x/_starship.zsh",
+        "compinit -i -C",
+        "echo done",
     ]
-    for args, returncode, diagnostic in cases:
-        completed = subprocess.run(
-            [str(executable), *args],
-            env={"HOME": str(tmp_path), "PATH": str(tool_bin)},
-            capture_output=True,
-            text=True,
-        )
-        assert completed.returncode == returncode
-        assert completed.stdout == ""
-        assert diagnostic in completed.stderr
-        assert "Missing required" not in completed.stderr
+    report = render_profile(times)
+    assert "Total (trace): 10.0 ms" in report
+    assert "8.0 ms (80.0%)\033[0m | starship" in report
+    assert "2.0 ms (20.0%)\033[0m | compinit" in report
+    assert "0.0 ms ( 0.0%) | other" in report
 
 
 def _write_executable(path: Path, contents: str) -> None:
@@ -631,7 +608,9 @@ def test_zed_image_paste_passes_special_paths_only_as_argv(
         "PBCOPY_LOG": str(tmp_path / "clipboard"),
     }
 
-    completed = subprocess.run([BIN / "zed-image-paste"], env=env, check=False)
+    completed = subprocess.run(
+        [sys.executable, BIN / "zed-image-paste"], env=env, check=False
+    )
 
     assert completed.returncode == 0
     argv = argv_log.read_bytes().split(b"\0")[:-1]
@@ -715,14 +694,11 @@ SHELL_COMMANDS = [
     "d",
     "dateutc",
     "g",
-    "mkbir",
     "o",
     "p",
     "pi-tmux",
     "ports",
     "repoprompt",
-    "scratch",
-    "zed-image-paste",
 ]
 PYTHON_COMMANDS = [
     "autocorrect-text",
@@ -732,8 +708,10 @@ PYTHON_COMMANDS = [
     "link",
     "pi-session-export",
     "pmt",
+    "scratch",
     "skillshare-source",
     "ttok",
+    "zed-image-paste",
 ]
 
 
@@ -893,8 +871,6 @@ def test_shell_rejected_arguments_have_no_effects(
 @pytest.mark.parametrize(
     "command,args",
     [
-        ("mkbir", ["one", "two"]),
-        ("mkbir", [""]),
         ("o", ["one", "two"]),
         ("o", [""]),
         ("ports", ["--watch", "extra"]),
@@ -953,44 +929,15 @@ def test_ports_only_watches_when_explicit(
         assert log.read_text().splitlines() == [expected]
 
 
-def test_mkbir_creates_bird_dirs_and_increments_counter(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    target = tmp_path / "bird folders"
-    for bird, count in (("Albatross", "1\n"), ("Avocet", "2\n")):
-        completed = subprocess.run(
-            [BIN / "mkbir", target],
-            env={**os.environ, "HOME": str(home)},
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=5,
-        )
-        assert completed.returncode == 0, completed.stderr
-        assert (target / bird).is_dir()
-        assert (home / ".bird_count").read_text() == count
-        assert not (home / ".bird_count.lock").exists()
-
-
 def test_scratch_creates_a_file_and_invokes_selected_editor(tmp_path: Path) -> None:
     editor = tmp_path / "editor"
     log = tmp_path / "editor.argv"
     _write_executable(editor, '#!/bin/bash\nprintf \'%s\\0\' "$@" >"$EDITOR_LOG"\n')
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    # macOS mktemp with no template need not honor TMPDIR. Redirect only the
-    # external allocation boundary, retaining a real temporary file.
-    _write_executable(
-        fake_bin / "mktemp",
-        '#!/bin/bash\nexec /usr/bin/mktemp "$SCRATCH_TEMPLATE"\n',
-    )
     completed = subprocess.run(
-        [BIN / "scratch"],
+        [sys.executable, BIN / "scratch"],
         env={
             **os.environ,
-            "PATH": f"{fake_bin}:{os.environ['PATH']}",
-            "SCRATCH_TEMPLATE": str(tmp_path / "scratch.XXXXXX"),
+            "TMPDIR": str(tmp_path),
             "VISUAL": f"{editor} --wait",
             "EDITOR_LOG": str(log),
         },
@@ -1007,6 +954,33 @@ def test_scratch_creates_a_file_and_invokes_selected_editor(tmp_path: Path) -> N
     retained_file = Path(os.fsdecode(args[1]))
     assert retained_file.parent.resolve() == tmp_path.resolve()
     assert retained_file.is_file()
+
+
+def test_scratch_falls_back_from_a_missing_absolute_editor(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    log = tmp_path / "editor.argv"
+    _write_executable(
+        fake_bin / "my-editor", '#!/bin/bash\nprintf \'%s\\0\' "$@" >"$EDITOR_LOG"\n'
+    )
+    completed = subprocess.run(
+        [sys.executable, BIN / "scratch"],
+        env={
+            "PATH": str(fake_bin),
+            "TMPDIR": str(tmp_path),
+            "VISUAL": "/missing/host/my-editor -n",
+            "EDITOR": "/missing/other",
+            "EDITOR_LOG": str(log),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    args = log.read_bytes().split(b"\0")[:-1]
+    assert args[0] == b"-n" and len(args) == 2
 
 
 @pytest.mark.parametrize("nested", [False, True])

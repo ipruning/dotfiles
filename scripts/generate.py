@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .generate_commands import (
     atomic_install,
+    bake_starship_continuation,
     checkout_revision,
     command_failure_reason,
     emit_command_output,
@@ -453,7 +454,9 @@ def execute_generate(
                 if not completed.stdout:
                     raise RuntimeError("generator produced empty output")
                 assert spec.target is not None
-                output = guarded_activation(spec, completed.stdout)
+                output = bake_starship_continuation(
+                    spec, guarded_activation(spec, completed.stdout), home
+                )
                 if (
                     spec.target.is_file()
                     and not spec.target.is_symlink()

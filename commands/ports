@@ -12,16 +12,14 @@ if (( $# > 1 )) || [[ $# -eq 1 && $1 != --watch ]]; then
   exit 2
 fi
 
-if [[ $OSTYPE == linux* ]]; then
-  command=(ss -tulpn)
-elif [[ $OSTYPE == darwin* ]]; then
-  command=(lsof -nP -iTCP -sTCP:LISTEN)
-else
-  echo "ports: unsupported OS: ${OSTYPE:-unknown}" >&2
-  exit 1
-fi
-if ! command -v "${command[0]}" >/dev/null 2>&1; then
-  echo "ports: required command not found: ${command[0]}" >&2
+case ${OSTYPE:-} in
+  linux*) listing='ss -tulpn' ;;
+  darwin*) listing='lsof -nP -iTCP -sTCP:LISTEN' ;;
+  *) echo "ports: unsupported OS: ${OSTYPE:-unknown}" >&2; exit 1 ;;
+esac
+tool=${listing%% *}
+if ! command -v "$tool" >/dev/null 2>&1; then
+  echo "ports: required command not found: $tool" >&2
   exit 1
 fi
 if [[ ${1:-} == --watch ]]; then
@@ -29,6 +27,7 @@ if [[ ${1:-} == --watch ]]; then
     echo 'ports: --watch requires viddy; omit --watch for a one-shot listing' >&2
     exit 1
   fi
-  exec viddy --interval 1s "${command[*]}"
+  exec viddy --interval 1s "$listing"
 fi
-exec "${command[@]}"
+# shellcheck disable=SC2086 # listing is a fixed command line without globs
+exec $listing

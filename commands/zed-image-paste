@@ -1,44 +1,21 @@
-#!/usr/bin/env bash
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""Save a clipboard PNG next to a Zed Markdown file and copy its Markdown link."""
 
-set -euo pipefail
+from __future__ import annotations
 
-if [[ $# -eq 1 && ( $1 == -h || $1 == --help ) ]]; then
-  echo 'Usage: zed-image-paste'
-  echo 'Save a clipboard PNG and copy its Markdown link (macOS; requires osascript, pbcopy, python3).'
-  echo 'Requires ZED_FILE (*.md), ZED_WORKTREE_ROOT, IMG_SAVE_PATH, ZED_STEM, and ZED_DIRNAME.'
-  exit 0
-fi
-if (( $# != 0 )); then
-  echo 'zed-image-paste: no arguments accepted; use --help' >&2
-  exit 2
-fi
+import argparse
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
 
-require_env() {
-  local name="$1"
-  if [[ -z "${!name:-}" ]]; then
-    echo "zed-image-paste: required env var \$$name is not set" >&2
-    exit 1
-  fi
-}
-
-if [[ "${ZED_FILE:-}" != *.md ]]; then
-  echo "Not a Markdown file"
-  exit 1
-fi
-require_env ZED_WORKTREE_ROOT
-require_env IMG_SAVE_PATH
-require_env ZED_STEM
-require_env ZED_DIRNAME
-
-PASTE_IMAGE_SAVE_PATH="${ZED_WORKTREE_ROOT}/${IMG_SAVE_PATH}"
-mkdir -p "$PASTE_IMAGE_SAVE_PATH"
-
-timestamp="$(date +"%Y-%m-%d-%H-%M-%S")"
-filename="${ZED_STEM}__${timestamp}.png"
-filepath="${PASTE_IMAGE_SAVE_PATH}/${filename}"
-
-osascript_result="$(
-osascript - "$filepath" <<'APPLESCRIPT'
+REQUIRED_ENV = ("ZED_WORKTREE_ROOT", "IMG_SAVE_PATH", "ZED_STEM", "ZED_DIRNAME")
+# The image path arrives as argv, never interpolated into the script text.
+SAVE_CLIPBOARD_PNG = """\
 on run argv
 set imagePath to item 1 of argv
 try
@@ -56,21 +33,49 @@ on error
     return "no_image"
 end try
 end run
-APPLESCRIPT
-)"
+"""
 
-if [[ "$osascript_result" != "ok" || ! -f "$filepath" ]]; then
-  echo "No image in clipboard"
-  exit 2
-fi
 
-RELATIVE_PATH="$(python3 - "$PASTE_IMAGE_SAVE_PATH" "$ZED_DIRNAME" <<'PY'
-import os
-import sys
+def main() -> int:
+    argparse.ArgumentParser(
+        prog="zed-image-paste",
+        description=(
+            "Save a clipboard PNG and copy its Markdown link (macOS; requires "
+            "osascript and pbcopy). Requires ZED_FILE (*.md), ZED_WORKTREE_ROOT, "
+            "IMG_SAVE_PATH, ZED_STEM, and ZED_DIRNAME."
+        ),
+    ).parse_args()
+    if not os.environ.get("ZED_FILE", "").endswith(".md"):
+        print("Not a Markdown file")
+        return 1
+    for name in REQUIRED_ENV:
+        if not os.environ.get(name):
+            print(f"zed-image-paste: required env var ${name} is not set", file=sys.stderr)
+            return 1
 
-print(os.path.relpath(sys.argv[1], sys.argv[2]))
-PY
-)"
+    save_dir = Path(os.environ["ZED_WORKTREE_ROOT"]) / os.environ["IMG_SAVE_PATH"]
+    save_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"{os.environ['ZED_STEM']}__{time.strftime('%Y-%m-%d-%H-%M-%S')}.png"
+    image = save_dir / filename
 
-printf '![%s](%s/%s)\n' "$filename" "$RELATIVE_PATH" "$filename" | pbcopy
-echo "Copied markdown link to clipboard"
+    saved = subprocess.run(
+        ["osascript", "-", str(image)],
+        input=SAVE_CLIPBOARD_PNG,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if saved.stdout.strip() != "ok" or not image.is_file():
+        print("No image in clipboard")
+        return 2
+
+    relative = os.path.relpath(save_dir, os.environ["ZED_DIRNAME"])
+    subprocess.run(
+        ["pbcopy"], input=f"![{filename}]({relative}/{filename})\n", text=True, check=True
+    )
+    print("Copied markdown link to clipboard")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

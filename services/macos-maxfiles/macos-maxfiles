@@ -1,49 +1,35 @@
-#!/bin/bash
-
-set -uo pipefail
-
-VERSION="2.0.0"
-LABEL="com.ipruning.limit.maxfiles"
-SELF_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
-TEST_ROOT="${MACOS_MAXFILES_TEST_ROOT:-}"
-INSTALL_BIN="$TEST_ROOT/usr/local/bin/macos-maxfiles"
-PLIST_FILE="$TEST_ROOT/Library/LaunchDaemons/$LABEL.plist"
-LAUNCHCTL_BIN="/bin/launchctl"
-SUDO_BIN="/usr/bin/sudo"
-INSTALL_TOOL="/usr/bin/install"
-RM_BIN="/bin/rm"
-CP_BIN="/bin/cp"
-PLUTIL_BIN="/usr/bin/plutil"
-UNAME_BIN="/usr/bin/uname"
-if [[ -n "$TEST_ROOT" ]]; then
-  LAUNCHCTL_BIN="${MACOS_MAXFILES_LAUNCHCTL_BIN:-$LAUNCHCTL_BIN}"
-  SUDO_BIN="${MACOS_MAXFILES_SUDO_BIN:-$SUDO_BIN}"
-  INSTALL_TOOL="${MACOS_MAXFILES_INSTALL_BIN:-$INSTALL_TOOL}"
-  RM_BIN="${MACOS_MAXFILES_RM_BIN:-$RM_BIN}"
-  CP_BIN="${MACOS_MAXFILES_CP_BIN:-$CP_BIN}"
-  PLUTIL_BIN="${MACOS_MAXFILES_PLUTIL_BIN:-$PLUTIL_BIN}"
-  UNAME_BIN="${MACOS_MAXFILES_UNAME_BIN:-$UNAME_BIN}"
+#!/bin/sh
+""":"
+python_bin="$HOME/.local/share/mise/installs/python/latest/bin/python3"
+if [ ! -x "$python_bin" ]; then
+  python_bin="$(command -v python3)"
 fi
-SOFT_LIMIT="8192"
-HARD_LIMIT="65536"
-PLIST_TMP=""
-BACKUP_DIR=""
-EFFECTIVE_LIMITS=""
-LIMIT_VERIFY_ATTEMPTS=31
-LIMIT_VERIFY_INTERVAL=0.1
-if [[ -n "$TEST_ROOT" ]]; then
-  LIMIT_VERIFY_ATTEMPTS="${MACOS_MAXFILES_LIMIT_VERIFY_ATTEMPTS:-$LIMIT_VERIFY_ATTEMPTS}"
-  LIMIT_VERIFY_INTERVAL="${MACOS_MAXFILES_LIMIT_VERIFY_INTERVAL:-$LIMIT_VERIFY_INTERVAL}"
+if ! "$python_bin" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+  echo 'macos-maxfiles: Python 3.11 or newer is required' >&2
+  exit 1
 fi
+exec "$python_bin" "$0" "$@"
+":"""
 
-cleanup() {
-  [[ -z "$PLIST_TMP" ]] || rm -f "$PLIST_TMP"
-  [[ -z "$BACKUP_DIR" ]] || rm -rf "$BACKUP_DIR"
-}
-trap cleanup EXIT
+from __future__ import annotations
 
-usage() {
-  cat <<'EOF'
+import grp
+import json
+import os
+import plistlib
+import pwd
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+VERSION = "3.0.0"
+LABEL = "com.ipruning.limit.maxfiles"
+SOFT_LIMIT = 8192
+HARD_LIMIT = 65536
+USAGE = """\
 Manage the machine-wide macOS launchd maxfiles limit.
 
 Usage: macos-maxfiles COMMAND
@@ -53,299 +39,370 @@ Commands:
   status [--json]      Show installation and effective limits
   uninstall [--apply]  Preview, or remove the LaunchDaemon; current limits last until reboot
   version              Show the CLI version
-EOF
-}
+"""
 
-die() {
-  printf 'macos-maxfiles: %s\n' "$*" >&2
-  exit 1
-}
+TEST_ROOT = os.environ.get("MACOS_MAXFILES_TEST_ROOT", "")
+SELF_PATH = Path(os.path.realpath(os.path.dirname(os.path.abspath(sys.argv[0])))) / (
+    Path(sys.argv[0]).name
+)
+INSTALL_BIN = Path(f"{TEST_ROOT}/usr/local/bin/macos-maxfiles")
+PLIST_FILE = Path(f"{TEST_ROOT}/Library/LaunchDaemons/{LABEL}.plist")
 
-usage_error() {
-  printf 'macos-maxfiles: %s\n' "$*" >&2
-  exit 2
-}
 
-authorize_root() {
-  [[ -z "$TEST_ROOT" ]] || return 0
-  if (( EUID == 0 )); then
-    return
-  fi
-  if [[ -t 0 && -t 1 ]]; then
-    "$SUDO_BIN" -v || die "sudo authorization failed"
-  elif ! "$SUDO_BIN" -n true 2>/dev/null; then
-    die "sudo authorization required; run 'sudo -v' in an interactive terminal, then retry"
-  fi
-}
+def _tool(name: str, default: str) -> str:
+    """System tools are fixed paths; only the test root may substitute fakes."""
+    if TEST_ROOT:
+        return os.environ.get(f"MACOS_MAXFILES_{name}_BIN", default)
+    return default
 
-run_root() {
-  if [[ -n "$TEST_ROOT" ]]; then
-    "$@"
-    return
-  fi
-  if (( EUID == 0 )); then
-    "$@"
-  else
-    "$SUDO_BIN" "$@"
-  fi
-}
 
-write_plist() {
-  local destination="$1"
-  cat >"$destination" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>$LABEL</string>
+LAUNCHCTL = _tool("LAUNCHCTL", "/bin/launchctl")
+SUDO = _tool("SUDO", "/usr/bin/sudo")
+INSTALL = _tool("INSTALL", "/usr/bin/install")
+RM = _tool("RM", "/bin/rm")
+CP = _tool("CP", "/bin/cp")
+PLUTIL = _tool("PLUTIL", "/usr/bin/plutil")
+UNAME = _tool("UNAME", "/usr/bin/uname")
+VERIFY_ATTEMPTS = int(
+    os.environ.get("MACOS_MAXFILES_LIMIT_VERIFY_ATTEMPTS", "31") if TEST_ROOT else 31
+)
+VERIFY_INTERVAL = float(
+    os.environ.get("MACOS_MAXFILES_LIMIT_VERIFY_INTERVAL", "0.1") if TEST_ROOT else 0.1
+)
 
-  <key>ProgramArguments</key>
-  <array>
-    <string>$LAUNCHCTL_BIN</string>
-    <string>limit</string>
-    <string>maxfiles</string>
-    <string>$SOFT_LIMIT</string>
-    <string>$HARD_LIMIT</string>
-  </array>
+Limits = tuple[str, str]
 
-  <key>RunAtLoad</key>
-  <true/>
-</dict>
-</plist>
-EOF
-}
 
-loaded() {
-  "$LAUNCHCTL_BIN" print "system/$LABEL" >/dev/null 2>&1
-}
+class Failure(Exception):
+    """A diagnosed failure that exits with a status code."""
 
-read_limits() {
-  "$LAUNCHCTL_BIN" limit maxfiles 2>/dev/null | awk '$1 == "maxfiles" { print $2, $3; found=1 } END { if (!found) exit 1 }'
-}
+    def __init__(self, message: str, code: int = 1) -> None:
+        super().__init__(message)
+        self.code = code
 
-limits_satisfied() {
-  local limits="$1" actual_soft actual_hard
-  read -r actual_soft actual_hard <<<"$limits"
-  [[ "$actual_soft" =~ ^[0-9]+$ ]] || return 1
-  (( 10#$actual_soft >= 10#$SOFT_LIMIT )) || return 1
-  [[ "$actual_hard" == unlimited ]] && return 0
-  [[ "$actual_hard" =~ ^[0-9]+$ ]] || return 1
-  (( 10#$actual_hard >= 10#$HARD_LIMIT ))
-}
 
-wait_effective_limits() {
-  local attempt
-  for (( attempt = 0; attempt < LIMIT_VERIFY_ATTEMPTS; attempt++ )); do
-    EFFECTIVE_LIMITS="$(read_limits || true)"
-    limits_satisfied "$EFFECTIVE_LIMITS" && return 0
-    (( attempt + 1 < LIMIT_VERIFY_ATTEMPTS )) || return 1
-    sleep "$LIMIT_VERIFY_INTERVAL"
-  done
-  return 1
-}
+def run(*command: str, quiet: bool = False, silent: bool = False) -> bool:
+    """Run a command; quiet drops stdout, silent drops stdout and stderr."""
+    stdout = subprocess.DEVNULL if quiet or silent else None
+    stderr = subprocess.DEVNULL if silent else None
+    return subprocess.run(command, stdout=stdout, stderr=stderr, check=False).returncode == 0
 
-wait_unloaded() {
-  local deadline=$((SECONDS + 3))
-  while loaded; do
-    (( SECONDS < deadline )) || return 1
-    sleep 0.1
-  done
-}
 
-unload() {
-  local deadline
-  loaded || return 0
-  run_root "$LAUNCHCTL_BIN" bootout "system/$LABEL" >/dev/null || return 1
-  wait_unloaded
-}
+def run_root(*command: str, quiet: bool = False, silent: bool = False) -> bool:
+    if TEST_ROOT or os.geteuid() == 0:
+        return run(*command, quiet=quiet, silent=silent)
+    return run(SUDO, *command, quiet=quiet, silent=silent)
 
-backup_managed_files() {
-  if [[ -n "$TEST_ROOT" ]]; then
-    BACKUP_DIR="$(mktemp -d "$TEST_ROOT/macos-maxfiles.backup.XXXXXX")" || return 1
-  else
-    BACKUP_DIR="$(mktemp -d -t macos-maxfiles.backup.XXXXXX)" || return 1
-  fi
-  backup_managed_path "$INSTALL_BIN" executable || return 1
-  backup_managed_path "$PLIST_FILE" plist || return 1
-}
 
-backup_managed_path() {
-  local source="$1" name="$2" link_target
-  if [[ -L "$source" ]]; then
-    link_target="$(/usr/bin/readlink "$source")" || return 1
-    printf '%s\n' "$link_target" >"$BACKUP_DIR/$name.symlink" || return 1
-  elif [[ -e "$source" ]]; then
-    run_root "$CP_BIN" -p "$source" "$BACKUP_DIR/$name" || return 1
-  else
-    : >"$BACKUP_DIR/$name.absent" || return 1
-  fi
-}
+def authorize_root() -> None:
+    if TEST_ROOT or os.geteuid() == 0:
+        return
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        if not run(SUDO, "-v"):
+            raise Failure("sudo authorization failed")
+    elif not run(SUDO, "-n", "true", silent=True):
+        raise Failure(
+            "sudo authorization required; run 'sudo -v' in an interactive terminal, then retry"
+        )
 
-restore_managed_path() {
-  local name="$1" destination="$2" link_target
-  if [[ -e "$BACKUP_DIR/$name.symlink" ]]; then
-    link_target="$(cat "$BACKUP_DIR/$name.symlink")" || return 1
-    run_root "$RM_BIN" -f "$destination" || return 1
-    run_root /bin/ln -s "$link_target" "$destination" || return 1
-  elif [[ -e "$BACKUP_DIR/$name" ]]; then
-    run_root "$RM_BIN" -f "$destination" || return 1
-    run_root "$CP_BIN" -p "$BACKUP_DIR/$name" "$destination" || return 1
-  elif [[ -e "$BACKUP_DIR/$name.absent" ]]; then
-    run_root "$RM_BIN" -f "$destination" || return 1
-  else
-    return 1
-  fi
-}
 
-restore_files() {
-  local failed=0
-  restore_managed_path executable "$INSTALL_BIN" || failed=1
-  restore_managed_path plist "$PLIST_FILE" || failed=1
-  return "$failed"
-}
+def plist_bytes() -> bytes:
+    return plistlib.dumps({
+        "Label": LABEL,
+        "ProgramArguments": [LAUNCHCTL, "limit", "maxfiles", str(SOFT_LIMIT), str(HARD_LIMIT)],
+        "RunAtLoad": True,
+    })
 
-rollback() {
-  local was_loaded="$1" old_soft="$2" old_hard="$3" failures="" restored_limits=""
-  unload || failures="${failures} unload"
-  restore_files || failures="${failures} files"
-  if [[ "$was_loaded" == true ]]; then
-    run_root "$LAUNCHCTL_BIN" bootstrap system "$PLIST_FILE" >/dev/null 2>&1 && loaded \
-      || failures="${failures} loaded-state"
-  else
-    unload || failures="${failures} unloaded-state"
-  fi
-  if [[ -n "$old_soft" && -n "$old_hard" ]]; then
-    if run_root "$LAUNCHCTL_BIN" limit maxfiles "$old_soft" "$old_hard" >/dev/null 2>&1; then
-      restored_limits="$(read_limits || true)"
-      [[ "$restored_limits" == "$old_soft $old_hard" ]] \
-        || failures="${failures} effective-limits"
-    else
-      failures="${failures} effective-limits"
-    fi
-  fi
-  if [[ -n "$failures" ]]; then
-    printf 'macos-maxfiles: rollback failed:%s; backups kept at %s\n' \
-      "$failures" "$BACKUP_DIR" >&2
-    BACKUP_DIR=""
-    return 1
-  fi
-}
 
-transaction_failed() {
-  local message="$1" was_loaded="$2" old_soft="$3" old_hard="$4"
-  printf 'macos-maxfiles: %s\n' "$message" >&2
-  rollback "$was_loaded" "$old_soft" "$old_hard" || true
-  return 1
-}
+def loaded() -> bool:
+    return run(LAUNCHCTL, "print", f"system/{LABEL}", silent=True)
 
-install_mode() {
-  local apply=0 was_loaded=false old_soft="" old_hard="" limits=""
-  [[ "${1:-}" == --apply ]] && { apply=1; shift; }
-  (( $# == 0 )) || usage_error "usage: macos-maxfiles install [--apply]"
-  [[ "$($UNAME_BIN -s)" == Darwin ]] || die "install is supported only on macOS"
 
-  PLIST_TMP="$(mktemp -t macos-maxfiles.plist.XXXXXX)" || die "could not create temporary plist"
-  write_plist "$PLIST_TMP"
-  "$PLUTIL_BIN" -lint "$PLIST_TMP" >/dev/null || die "generated plist is invalid"
-  /bin/bash -n "$SELF_PATH" || die "executable is invalid"
+def read_limits() -> Limits | None:
+    completed = subprocess.run(
+        [LAUNCHCTL, "limit", "maxfiles"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    for line in completed.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and fields[0] == "maxfiles":
+            return fields[1], fields[2]
+    return None
 
-  if (( apply == 0 )); then
-    printf 'ready="true" executable="%s" plist="%s" soft_limit="%s" hard_limit="%s"\n' \
-      "$INSTALL_BIN" "$PLIST_FILE" "$SOFT_LIMIT" "$HARD_LIMIT"
-    return
-  fi
 
-  authorize_root
-  loaded && was_loaded=true
-  limits="$(read_limits || true)"
-  read -r old_soft old_hard <<<"$limits"
-  backup_managed_files || die "could not back up managed files"
-  unload || transaction_failed "could not unload system/$LABEL" "$was_loaded" "$old_soft" "$old_hard" || return 1
-  if [[ -L "$INSTALL_BIN" || ! -e "$INSTALL_BIN" || ! "$SELF_PATH" -ef "$INSTALL_BIN" ]]; then
-    run_root "$RM_BIN" -f "$INSTALL_BIN" \
-      || { transaction_failed "could not replace $INSTALL_BIN" "$was_loaded" "$old_soft" "$old_hard"; return 1; }
-    run_root "$INSTALL_TOOL" -o root -g wheel -m 0755 "$SELF_PATH" "$INSTALL_BIN" \
-      || { transaction_failed "could not install $INSTALL_BIN" "$was_loaded" "$old_soft" "$old_hard"; return 1; }
-  else
-    run_root /usr/sbin/chown root:wheel "$INSTALL_BIN" \
-      || { transaction_failed "could not secure $INSTALL_BIN" "$was_loaded" "$old_soft" "$old_hard"; return 1; }
-    run_root /bin/chmod 0755 "$INSTALL_BIN" \
-      || { transaction_failed "could not secure $INSTALL_BIN" "$was_loaded" "$old_soft" "$old_hard"; return 1; }
-  fi
-  run_root "$RM_BIN" -f "$PLIST_FILE" \
-    || { transaction_failed "could not replace $PLIST_FILE" "$was_loaded" "$old_soft" "$old_hard"; return 1; }
-  run_root "$INSTALL_TOOL" -o root -g wheel -m 0644 "$PLIST_TMP" "$PLIST_FILE" \
-    || { transaction_failed "could not install $PLIST_FILE" "$was_loaded" "$old_soft" "$old_hard"; return 1; }
-  run_root "$LAUNCHCTL_BIN" bootstrap system "$PLIST_FILE" >/dev/null \
-    || { transaction_failed "could not bootstrap system/$LABEL" "$was_loaded" "$old_soft" "$old_hard"; return 1; }
-  loaded || { transaction_failed "LaunchDaemon did not load: system/$LABEL" "$was_loaded" "$old_soft" "$old_hard"; return 1; }
-  wait_effective_limits \
-    || { transaction_failed "effective maxfiles verification failed: expected at least $SOFT_LIMIT $HARD_LIMIT, got ${EFFECTIVE_LIMITS:-unavailable}" "$was_loaded" "$old_soft" "$old_hard"; return 1; }
-  printf 'installed="true" loaded="true" executable="%s" plist="%s"\n' "$INSTALL_BIN" "$PLIST_FILE"
-}
+def limits_satisfied(limits: Limits | None) -> bool:
+    if limits is None or not limits[0].isdigit() or int(limits[0]) < SOFT_LIMIT:
+        return False
+    hard = limits[1]
+    return hard == "unlimited" or (hard.isdigit() and int(hard) >= HARD_LIMIT)
 
-status_mode() {
-  local output_json=0 installed=false binary=false is_loaded=false limits_ok=false limits soft hard owner mode
-  [[ "${1:-}" == --json ]] && { output_json=1; shift; }
-  (( $# == 0 )) || usage_error "usage: macos-maxfiles status [--json]"
 
-  [[ -f "$PLIST_FILE" ]] && installed=true
-  [[ -x "$INSTALL_BIN" ]] && binary=true
-  loaded && is_loaded=true
-  limits="$("$LAUNCHCTL_BIN" limit maxfiles 2>/dev/null || true)"
-  read -r soft hard < <(awk '$1 == "maxfiles" { print $2, $3 }' <<<"$limits")
-  limits_satisfied "${soft:-} ${hard:-}" && limits_ok=true
-  owner="$(stat -f '%Su:%Sg' "$PLIST_FILE" 2>/dev/null || true)"
-  mode="$(stat -f '%Lp' "$PLIST_FILE" 2>/dev/null || true)"
+def unload() -> bool:
+    if not loaded():
+        return True
+    if not run_root(LAUNCHCTL, "bootout", f"system/{LABEL}", quiet=True):
+        return False
+    deadline = time.monotonic() + 3
+    while loaded():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
 
-  if (( output_json == 1 )); then
-    printf '{"installed":%s,"binary":%s,"loaded":%s,"limits_satisfied":%s,"soft_limit":"%s","hard_limit":"%s","owner":"%s","mode":"%s","executable":"%s","plist":"%s"}\n' \
-      "$installed" "$binary" "$is_loaded" "$limits_ok" "${soft:-}" "${hard:-}" "$owner" "$mode" "$INSTALL_BIN" "$PLIST_FILE"
-  else
-    printf 'installed="%s" binary="%s" loaded="%s" limits_satisfied="%s" soft_limit="%s" hard_limit="%s" owner="%s" mode="%s" executable="%s" plist="%s"\n' \
-      "$installed" "$binary" "$is_loaded" "$limits_ok" "${soft:-}" "${hard:-}" "$owner" "$mode" "$INSTALL_BIN" "$PLIST_FILE"
-  fi
-  [[ "$installed" == true && "$binary" == true && "$is_loaded" == true && "$limits_ok" == true ]]
-}
 
-uninstall_mode() {
-  local apply=0 was_loaded=false limits="" old_soft="" old_hard=""
-  [[ "${1:-}" == --apply ]] && { apply=1; shift; }
-  (( $# == 0 )) || usage_error "usage: macos-maxfiles uninstall [--apply]"
-  if (( apply == 0 )); then
-    printf 'planned="true" remove_executable="%s" remove_plist="%s"\n' "$INSTALL_BIN" "$PLIST_FILE"
-    return
-  fi
-  authorize_root
-  loaded && was_loaded=true
-  limits="$(read_limits || true)"; read -r old_soft old_hard <<<"$limits"
-  backup_managed_files || die "could not back up managed files"
-  unload || { transaction_failed "could not unload system/$LABEL; installed files were kept" "$was_loaded" "$old_soft" "$old_hard"; return 1; }
-  run_root "$RM_BIN" -f "$PLIST_FILE" \
-    || { transaction_failed "could not remove $PLIST_FILE" "$was_loaded" "$old_soft" "$old_hard"; return 1; }
-  run_root "$RM_BIN" -f "$INSTALL_BIN" \
-    || { transaction_failed "could not remove $INSTALL_BIN" "$was_loaded" "$old_soft" "$old_hard"; return 1; }
-  if [[ -e "$PLIST_FILE" || -L "$PLIST_FILE" || -e "$INSTALL_BIN" || -L "$INSTALL_BIN" ]] || loaded; then
-    transaction_failed "uninstall verification failed" "$was_loaded" "$old_soft" "$old_hard"
-    return 1
-  fi
-  printf 'installed="false" loaded="false" effective_until_reboot="true"\n'
-}
+class Transaction:
+    """Back up both managed files and restore the prior state on failure."""
 
-main() {
-  local command="${1:-}"
-  [[ $# -gt 0 ]] && shift
-  case "$command" in
-    install) install_mode "$@" ;;
-    status) status_mode "$@" ;;
-    uninstall) uninstall_mode "$@" ;;
-    version) (( $# == 0 )) || usage_error "usage: macos-maxfiles version"; printf 'macos-maxfiles %s\n' "$VERSION" ;;
-    help|-h|--help) (( $# == 0 )) || usage_error "usage: macos-maxfiles help"; usage ;;
-    '') usage; exit 2 ;;
-    *) usage_error "unknown command: $command" ;;
-  esac
-}
+    def __init__(self) -> None:
+        self.was_loaded = loaded()
+        self.old_limits = read_limits()
+        self.backup = Path(
+            tempfile.mkdtemp(prefix="macos-maxfiles.backup.", dir=TEST_ROOT or None)
+        )
+        self.keep_backup = False
+        for source, name in ((INSTALL_BIN, "executable"), (PLIST_FILE, "plist")):
+            if source.is_symlink():
+                (self.backup / f"{name}.symlink").write_text(os.readlink(source))
+            elif source.exists():
+                if not run_root(CP, "-p", str(source), str(self.backup / name)):
+                    self.close()
+                    raise Failure("could not back up managed files")
+            else:
+                (self.backup / f"{name}.absent").touch()
 
-main "$@"
+    def close(self) -> None:
+        if not self.keep_backup:
+            shutil.rmtree(self.backup, ignore_errors=True)
+
+    def _restore(self, name: str, destination: Path) -> bool:
+        saved = self.backup / name
+        link = self.backup / f"{name}.symlink"
+        if link.exists():
+            return run_root(RM, "-f", str(destination)) and run_root(
+                "/bin/ln", "-s", link.read_text(), str(destination)
+            )
+        if saved.exists():
+            return run_root(RM, "-f", str(destination)) and run_root(
+                CP, "-p", str(saved), str(destination)
+            )
+        if (self.backup / f"{name}.absent").exists():
+            return run_root(RM, "-f", str(destination))
+        return False
+
+    def rollback(self) -> bool:
+        failures = []
+        if not unload():
+            failures.append("unload")
+        restored = self._restore("executable", INSTALL_BIN)
+        restored = self._restore("plist", PLIST_FILE) and restored
+        if not restored:
+            failures.append("files")
+        if self.was_loaded:
+            if not (
+                run_root(LAUNCHCTL, "bootstrap", "system", str(PLIST_FILE), silent=True)
+                and loaded()
+            ):
+                failures.append("loaded-state")
+        elif not unload():
+            failures.append("unloaded-state")
+        if self.old_limits is not None:
+            if not (
+                run_root(LAUNCHCTL, "limit", "maxfiles", *self.old_limits, silent=True)
+                and read_limits() == self.old_limits
+            ):
+                failures.append("effective-limits")
+        if failures:
+            self.keep_backup = True
+            print(
+                f"macos-maxfiles: rollback failed: {' '.join(failures)}; "
+                f"backups kept at {self.backup}",
+                file=sys.stderr,
+            )
+            return False
+        return True
+
+    def fail(self, message: str) -> int:
+        print(f"macos-maxfiles: {message}", file=sys.stderr)
+        self.rollback()
+        return 1
+
+
+def _flag(args: list[str], flag: str, usage: str) -> bool:
+    if args == [flag]:
+        return True
+    if args:
+        raise Failure(f"usage: {usage}", 2)
+    return False
+
+
+def install_mode(args: list[str]) -> int:
+    apply = _flag(args, "--apply", "macos-maxfiles install [--apply]")
+    uname = subprocess.run([UNAME, "-s"], capture_output=True, text=True, check=False)
+    if uname.stdout.strip() != "Darwin":
+        raise Failure("install is supported only on macOS")
+
+    with tempfile.NamedTemporaryFile(prefix="macos-maxfiles.plist.") as staged:
+        staged.write(plist_bytes())
+        staged.flush()
+        if not run(PLUTIL, "-lint", staged.name, quiet=True):
+            raise Failure("generated plist is invalid")
+        try:
+            compile(SELF_PATH.read_bytes(), str(SELF_PATH), "exec")
+        except (OSError, SyntaxError) as error:
+            raise Failure(f"executable is invalid: {error}") from None
+
+        if not apply:
+            print(
+                f'ready="true" executable="{INSTALL_BIN}" plist="{PLIST_FILE}" '
+                f'soft_limit="{SOFT_LIMIT}" hard_limit="{HARD_LIMIT}"'
+            )
+            return 0
+
+        authorize_root()
+        transaction = Transaction()
+        try:
+            if not unload():
+                return transaction.fail(f"could not unload system/{LABEL}")
+            same_file = (
+                INSTALL_BIN.exists()
+                and not INSTALL_BIN.is_symlink()
+                and os.path.samefile(SELF_PATH, INSTALL_BIN)
+            )
+            if not same_file:
+                if not run_root(RM, "-f", str(INSTALL_BIN)):
+                    return transaction.fail(f"could not replace {INSTALL_BIN}")
+                if not run_root(
+                    INSTALL, "-o", "root", "-g", "wheel", "-m", "0755",
+                    str(SELF_PATH), str(INSTALL_BIN),
+                ):
+                    return transaction.fail(f"could not install {INSTALL_BIN}")
+            elif not (
+                run_root("/usr/sbin/chown", "root:wheel", str(INSTALL_BIN))
+                and run_root("/bin/chmod", "0755", str(INSTALL_BIN))
+            ):
+                return transaction.fail(f"could not secure {INSTALL_BIN}")
+            if not run_root(RM, "-f", str(PLIST_FILE)):
+                return transaction.fail(f"could not replace {PLIST_FILE}")
+            if not run_root(
+                INSTALL, "-o", "root", "-g", "wheel", "-m", "0644",
+                staged.name, str(PLIST_FILE),
+            ):
+                return transaction.fail(f"could not install {PLIST_FILE}")
+            if not run_root(LAUNCHCTL, "bootstrap", "system", str(PLIST_FILE), quiet=True):
+                return transaction.fail(f"could not bootstrap system/{LABEL}")
+            if not loaded():
+                return transaction.fail(f"LaunchDaemon did not load: system/{LABEL}")
+            effective = None
+            for attempt in range(VERIFY_ATTEMPTS):
+                effective = read_limits()
+                if limits_satisfied(effective):
+                    break
+                if attempt + 1 < VERIFY_ATTEMPTS:
+                    time.sleep(VERIFY_INTERVAL)
+            else:
+                got = " ".join(effective) if effective else "unavailable"
+                return transaction.fail(
+                    "effective maxfiles verification failed: expected at least "
+                    f"{SOFT_LIMIT} {HARD_LIMIT}, got {got}"
+                )
+        finally:
+            transaction.close()
+    print(f'installed="true" loaded="true" executable="{INSTALL_BIN}" plist="{PLIST_FILE}"')
+    return 0
+
+
+def status_mode(args: list[str]) -> int:
+    output_json = _flag(args, "--json", "macos-maxfiles status [--json]")
+    limits = read_limits()
+    report: dict[str, object] = {
+        "installed": PLIST_FILE.is_file(),
+        "binary": os.access(INSTALL_BIN, os.X_OK) and INSTALL_BIN.is_file(),
+        "loaded": loaded(),
+        "limits_satisfied": limits_satisfied(limits),
+        "soft_limit": limits[0] if limits else "",
+        "hard_limit": limits[1] if limits else "",
+        "owner": "",
+        "mode": "",
+        "executable": str(INSTALL_BIN),
+        "plist": str(PLIST_FILE),
+    }
+    try:
+        stat = PLIST_FILE.stat()
+    except OSError:
+        pass
+    else:
+        report["owner"] = (
+            f"{pwd.getpwuid(stat.st_uid).pw_name}:{grp.getgrgid(stat.st_gid).gr_name}"
+        )
+        report["mode"] = f"{stat.st_mode & 0o7777:o}"
+    if output_json:
+        print(json.dumps(report, separators=(",", ":")))
+    else:
+        print(
+            " ".join(
+                f'{key}="{str(value).lower() if isinstance(value, bool) else value}"'
+                for key, value in report.items()
+            )
+        )
+    healthy = all(report[key] for key in ("installed", "binary", "loaded", "limits_satisfied"))
+    return 0 if healthy else 1
+
+
+def uninstall_mode(args: list[str]) -> int:
+    apply = _flag(args, "--apply", "macos-maxfiles uninstall [--apply]")
+    if not apply:
+        print(f'planned="true" remove_executable="{INSTALL_BIN}" remove_plist="{PLIST_FILE}"')
+        return 0
+    authorize_root()
+    transaction = Transaction()
+    try:
+        if not unload():
+            return transaction.fail(
+                f"could not unload system/{LABEL}; installed files were kept"
+            )
+        if not run_root(RM, "-f", str(PLIST_FILE)):
+            return transaction.fail(f"could not remove {PLIST_FILE}")
+        if not run_root(RM, "-f", str(INSTALL_BIN)):
+            return transaction.fail(f"could not remove {INSTALL_BIN}")
+        leftovers = any(
+            path.exists() or path.is_symlink() for path in (PLIST_FILE, INSTALL_BIN)
+        )
+        if leftovers or loaded():
+            return transaction.fail("uninstall verification failed")
+    finally:
+        transaction.close()
+    print('installed="false" loaded="false" effective_until_reboot="true"')
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    command, args = (argv[0], argv[1:]) if argv else ("", [])
+    try:
+        if command == "install":
+            return install_mode(args)
+        if command == "status":
+            return status_mode(args)
+        if command == "uninstall":
+            return uninstall_mode(args)
+        if command in {"version", "help", "-h", "--help"} and args:
+            name = "version" if command == "version" else "help"
+            raise Failure(f"usage: macos-maxfiles {name}", 2)
+        if command == "version":
+            print(f"macos-maxfiles {VERSION}")
+            return 0
+        if command in {"help", "-h", "--help"}:
+            print(USAGE, end="")
+            return 0
+        if not command:
+            print(USAGE, end="")
+            return 2
+        raise Failure(f"unknown command: {command}", 2)
+    except Failure as failure:
+        print(f"macos-maxfiles: {failure}", file=sys.stderr)
+        return failure.code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

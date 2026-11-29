@@ -1,30 +1,23 @@
-#!/bin/bash
-set -euo pipefail
+#!/usr/bin/env python3
+"""Lifecycle tests for macos-session-health against a fake launchctl."""
 
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-health_cli="$script_dir/macos-session-health"
-test_root="$(mktemp -d -t macos-session-health-test)"
-test_home="$test_root/home"
-fake_bin="$test_root/bin"
+from __future__ import annotations
 
-cleanup() {
-  rm -rf "$test_root"
-}
-trap cleanup EXIT
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
 
-fail() {
-  echo "FAIL: $*" >&2
-  exit 1
-}
-
-mkdir -p "$test_home" "$fake_bin"
-mkdir -p "$test_home/.config/brrr"
-printf "BRRR_SECRET='test-secret'\n" >"$test_home/.config/brrr/env"
-chmod 0600 "$test_home/.config/brrr/env"
-python_bin="$(mise which python)"
-tool_path="$fake_bin:$(dirname "$python_bin"):/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-"$python_bin" "$script_dir/macos-session-health-notification-test.py"
-cat >"$fake_bin/launchctl" <<'EOF'
+SERVICE_DIR = Path(__file__).resolve().parent
+HEALTH_CLI = SERVICE_DIR / "macos-session-health"
+PYTHON = sys.executable
+FAKE_LAUNCHCTL = """\
 #!/bin/bash
 case "${1:-}" in
   bootstrap)
@@ -39,160 +32,188 @@ case "${1:-}" in
   bootout) rm -f "$FAKE_LAUNCHCTL_STATE"; exit 0 ;;
   print)
     [[ -f "$FAKE_LAUNCHCTL_STATE" ]] || exit 3
-    printf 'state = running\npid = 4242\nruns = 1\n'
+    printf 'state = running\\npid = 4242\\nruns = 1\\n'
     exit 0
     ;;
 esac
 exit 0
-EOF
-chmod +x "$fake_bin/launchctl"
+"""
+SKILLSHARE_PATH = re.compile(r"skillshare|\.agents/skills|brrr-helper")
 
-test_env=(
-  HOME="$test_home"
-  PATH="$tool_path"
-  BRRR_SECRET=test-secret
-  FAKE_LAUNCHCTL_STATE="$test_root/launchd-loaded"
-  FAKE_BOOTSTRAP_FAIL_ONCE="$test_root/bootstrap-fail-once"
-)
 
-blocked_home="$test_root/blocked-home"
-blocked_plist="$blocked_home/Library/LaunchAgents/com.ipruning.macos-session-health.plist"
-mkdir -p "$blocked_home/.local/bin" "$(dirname "$blocked_plist")"
-printf '#!/bin/sh\nexit 0\n' >"$test_root/unmanaged-command"
-ln -s "$test_root/unmanaged-command" "$blocked_home/.local/bin/macos-session-health"
-printf 'blocked plist must remain\n' >"$blocked_plist"
-: >"$test_root/launchd-loaded"
-exit_code=0
-env "${test_env[@]}" HOME="$blocked_home" "$python_bin" "$health_cli" install \
-  >"$test_root/unmanaged.out" 2>"$test_root/unmanaged.err" || exit_code=$?
-[[ "$exit_code" == 1 && -L "$blocked_home/.local/bin/macos-session-health" ]] \
-  || fail 'install preview accepted or replaced an unmanaged symlink'
-exit_code=0
-env "${test_env[@]}" HOME="$blocked_home" "$python_bin" "$health_cli" uninstall --apply \
-  >"$test_root/unmanaged-uninstall.out" 2>"$test_root/unmanaged-uninstall.err" || exit_code=$?
-[[ "$exit_code" == 1 && -L "$blocked_home/.local/bin/macos-session-health" \
-  && "$(cat "$blocked_plist")" == 'blocked plist must remain' \
-  && -f "$test_root/launchd-loaded" ]] \
-  || fail 'rejected uninstall mutated an unmanaged wrapper, plist, or loaded LaunchAgent'
-rm -f "$test_root/launchd-loaded"
+@unittest.skipUnless(sys.platform == "darwin", "macos-session-health requires macOS")
+class SessionHealthLifecycleTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="macos-session-health-test."))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.home = self.root / "home"
+        fake_bin = self.root / "bin"
+        fake_bin.mkdir()
+        credentials = self.home / ".config/brrr/env"
+        credentials.parent.mkdir(parents=True)
+        credentials.write_text("BRRR_SECRET='test-secret'\n")
+        credentials.chmod(0o600)
+        self.credentials = credentials
+        launchctl = fake_bin / "launchctl"
+        launchctl.write_text(FAKE_LAUNCHCTL)
+        launchctl.chmod(0o755)
+        self.loaded_marker = self.root / "launchd-loaded"
+        self.bootstrap_fail_once = self.root / "bootstrap-fail-once"
+        self.env = {
+            "HOME": str(self.home),
+            "PATH": ":".join((
+                str(fake_bin),
+                str(Path(PYTHON).parent),
+                "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            )),
+            "BRRR_SECRET": "test-secret",
+            "FAKE_LAUNCHCTL_STATE": str(self.loaded_marker),
+            "FAKE_BOOTSTRAP_FAIL_ONCE": str(self.bootstrap_fail_once),
+        }
+        self.installed_cli = self.home / ".local/bin/macos-session-health"
+        support = self.home / "Library/Application Support/macos-session-health"
+        self.runtime_cli = support / "macos-session-health"
+        self.health_db = support / "health.sqlite3"
+        self.plist = self.home / "Library/LaunchAgents/com.ipruning.macos-session-health.plist"
 
-bad_python_home="$test_root/bad-python-home"
-bad_python="$bad_python_home/.local/share/mise/installs/python/latest/bin/python3"
-mkdir -p "$(dirname "$bad_python")"
-printf '#!/bin/sh\nexit 9\n' >"$bad_python"
-chmod +x "$bad_python"
-exit_code=0
-env "${test_env[@]}" HOME="$bad_python_home" "$python_bin" "$health_cli" install \
-  >"$test_root/bad-python.out" 2>"$test_root/bad-python.err" || exit_code=$?
-[[ "$exit_code" == 1 && ! -e "$bad_python_home/.local/bin/macos-session-health" ]] \
-  || fail 'install preview accepted a broken mise Python runtime'
+    def run_cli(
+        self, *args: str, home: Path | None = None, installed: bool = False
+    ) -> subprocess.CompletedProcess[str]:
+        command = [str(self.installed_cli)] if installed else [PYTHON, str(HEALTH_CLI)]
+        env = {**self.env, "HOME": str(home)} if home else self.env
+        return subprocess.run(
+            [*command, *args], env=env, capture_output=True, text=True, check=False, timeout=60
+        )
 
-env "${test_env[@]}" "$python_bin" "$health_cli" install >"$test_root/install-preview.out"
-rg -q 'ready="True"' "$test_root/install-preview.out" || fail 'install preview did not report readiness'
-[[ ! -e "$test_home/.local/bin/macos-session-health" ]] || fail 'install preview changed the executable path'
+    def ok(self, *args: str, installed: bool = False) -> str:
+        completed = self.run_cli(*args, installed=installed)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        return completed.stdout
 
-env "${test_env[@]}" "$python_bin" "$health_cli" install --apply >"$test_root/install.out"
-installed_cli="$test_home/.local/bin/macos-session-health"
-runtime_cli="$test_home/Library/Application Support/macos-session-health/macos-session-health"
-plist="$test_home/Library/LaunchAgents/com.ipruning.macos-session-health.plist"
-[[ -x "$installed_cli" && ! -L "$installed_cli" && -x "$runtime_cli" && -f "$plist" ]] \
-  || fail 'install did not create its command, runtime, and LaunchAgent'
-plutil -lint "$plist" >/dev/null || fail 'install generated an invalid LaunchAgent'
-if rg -q 'skillshare|\.agents/skills|brrr-helper' "$plist"; then
-  fail 'LaunchAgent depends on a Skillshare path'
-fi
-# Notification delivery must never route through a Skillshare-managed sender.
-if rg -q 'skillshare|\.agents/skills|brrr-helper' "$runtime_cli"; then
-  fail 'installed runtime depends on a Skillshare-managed sender path'
-fi
+    def ok_json(self, *args: str) -> object:
+        return json.loads(self.ok(*args, installed=True))
 
-env "${test_env[@]}" "$installed_cli" status --format json >"$test_root/status.json"
-jq -e --arg source "$test_home/.config/brrr/env" \
-  '.[0] | select(.installed == true and .loaded == true and .pid == 4242 and .notification_configured == true and .notification_credential_source == $source)' \
-  "$test_root/status.json" >/dev/null || fail 'status did not expose the self-contained notification backend'
+    def test_unmanaged_wrapper_blocks_install_and_uninstall(self) -> None:
+        home = self.root / "blocked-home"
+        wrapper = home / ".local/bin/macos-session-health"
+        plist = home / "Library/LaunchAgents/com.ipruning.macos-session-health.plist"
+        wrapper.parent.mkdir(parents=True)
+        plist.parent.mkdir(parents=True)
+        unmanaged = self.root / "unmanaged-command"
+        unmanaged.write_text("#!/bin/sh\nexit 0\n")
+        wrapper.symlink_to(unmanaged)
+        plist.write_text("blocked plist must remain\n")
+        self.loaded_marker.touch()
 
-: >"$test_root/bootstrap-fail-once"
-exit_code=0
-env "${test_env[@]}" "$python_bin" "$health_cli" install --apply \
-  >"$test_root/install-failed.out" 2>"$test_root/install-failed.err" || exit_code=$?
-[[ "$exit_code" == 1 ]] || fail 'failed upgrade returned success'
-[[ ! -f "$test_root/launchd-loaded" ]] || fail 'failed upgrade did not remain unloaded'
-rg -q 'completed=runtime,executable,plist.*state=unloaded.*inspect with.*rerun install' "$test_root/install-failed.err" \
-  || fail 'failed upgrade did not report progress and rerun command'
-env "${test_env[@]}" "$python_bin" "$health_cli" install --apply >"$test_root/install-rerun.out"
-[[ -f "$test_root/launchd-loaded" ]] || fail 'rerun install did not converge'
+        self.assertEqual(self.run_cli("install", home=home).returncode, 1)
+        self.assertTrue(wrapper.is_symlink())
+        self.assertEqual(self.run_cli("uninstall", "--apply", home=home).returncode, 1)
+        self.assertTrue(wrapper.is_symlink())
+        self.assertEqual(plist.read_text(), "blocked plist must remain\n")
+        self.assertTrue(self.loaded_marker.exists())
 
-env "${test_env[@]}" "$installed_cli" notify-test >"$test_root/notify.json"
-jq -e 'select(.exit == 0 and .auth_mode == "bearer" and .payload.thread_id == "macos-session-health")' \
-  "$test_root/notify.json" >/dev/null || fail 'built-in notification preview failed'
+    def test_broken_mise_python_blocks_install_preview(self) -> None:
+        home = self.root / "bad-python-home"
+        bad_python = home / ".local/share/mise/installs/python/latest/bin/python3"
+        bad_python.parent.mkdir(parents=True)
+        bad_python.write_text("#!/bin/sh\nexit 9\n")
+        bad_python.chmod(0o755)
+        self.assertEqual(self.run_cli("install", home=home).returncode, 1)
+        self.assertFalse((home / ".local/bin/macos-session-health").exists())
 
-query_db="$test_root/query.sqlite3"
-"$python_bin" - "$query_db" <<'PY'
-import json
-import sqlite3
-import sys
+    def test_install_upgrade_query_compact_and_uninstall(self) -> None:
+        self.assertIn('ready="True"', self.ok("install"))
+        self.assertFalse(self.installed_cli.exists())
 
-with sqlite3.connect(sys.argv[1]) as conn:
-    conn.executescript(
-        """
-        CREATE TABLE snapshots (
-          id TEXT PRIMARY KEY, started_at TEXT NOT NULL, ended_at TEXT,
-          hostname TEXT NOT NULL, username TEXT NOT NULL, pid INTEGER NOT NULL,
-          mode TEXT NOT NULL, app_paths_json TEXT NOT NULL, status TEXT
-        );
-        CREATE TABLE events (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
-          ts TEXT NOT NULL, event TEXT NOT NULL, severity TEXT, data_json TEXT NOT NULL
-        );
-        """
-    )
-    conn.execute(
-        "INSERT INTO snapshots VALUES ('snapshot-1','2026-01-01T00:00:00Z','2026-01-01T00:00:01Z','host','user',1,'snapshot','[]','ok')"
-    )
-    conn.execute(
-        "INSERT INTO events (snapshot_id,ts,event,data_json) VALUES (?,?,?,?)",
-        (
-            "snapshot-1",
-            "2026-01-01T00:00:00Z",
-            "condition",
-            json.dumps({"condition": "spawn_failed", "state": "bad", "value": 1}),
-        ),
-    )
-PY
-env "${test_env[@]}" "$installed_cli" --db "$query_db" query \
-  --event condition --limit 10 --format json >"$test_root/query.json"
-jq -e 'select(length == 1 and .[0].condition == "spawn_failed" and .[0].snapshot_status == "ok")' \
-  "$test_root/query.json" >/dev/null || fail 'query did not return the stored condition event'
-env "${test_env[@]}" "$installed_cli" --db "$query_db" compact --format json --apply >"$test_root/custom-compact.json"
-jq -e --arg database "$query_db" \
-  '.[0] | select(.database == $database and .service_restarted == false)' \
-  "$test_root/custom-compact.json" >/dev/null \
-  || fail 'compact ignored the selected database'
+        self.ok("install", "--apply")
+        for path in (self.installed_cli, self.runtime_cli):
+            self.assertTrue(os.access(path, os.X_OK) and not path.is_symlink(), path)
+        self.assertTrue(self.plist.is_file())
+        subprocess.run(["plutil", "-lint", str(self.plist)], check=True, capture_output=True)
+        # Notification delivery must never route through a Skillshare-managed sender.
+        for path in (self.plist, self.runtime_cli):
+            self.assertIsNone(SKILLSHARE_PATH.search(path.read_text()), path)
 
-health_db="$test_home/Library/Application Support/macos-session-health/health.sqlite3"
-"$python_bin" - "$health_db" <<'PY'
-import sqlite3
-import sys
+        status = self.ok_json("status", "--format", "json")[0]  # type: ignore[index]
+        self.assertTrue(status["installed"] and status["loaded"])
+        self.assertEqual(status["pid"], 4242)
+        self.assertTrue(status["notification_configured"])
+        self.assertEqual(status["notification_credential_source"], str(self.credentials))
 
-with sqlite3.connect(sys.argv[1]) as conn:
-    conn.execute("CREATE TABLE sample (value TEXT)")
-    conn.executemany("INSERT INTO sample VALUES (?)", [("x" * 1000,)] * 100)
-    conn.execute("DELETE FROM sample")
-PY
-env "${test_env[@]}" "$installed_cli" compact --format json >"$test_root/compact-preview.json"
-jq -e '.[0] | select(.planned == true and .service_restart == true)' \
-  "$test_root/compact-preview.json" >/dev/null || fail 'compact preview did not report its target'
-[[ -f "$test_root/launchd-loaded" ]] || fail 'compact preview stopped the LaunchAgent'
-env "${test_env[@]}" "$installed_cli" compact --format json --apply >"$test_root/compact.json"
-jq -e '.[0] | select(.compacted == true and .service_restarted == true and .after_bytes <= .before_bytes)' \
-  "$test_root/compact.json" >/dev/null || fail 'database compaction did not preserve the service lifecycle'
+        self.bootstrap_fail_once.touch()
+        failed = self.run_cli("install", "--apply")
+        self.assertEqual(failed.returncode, 1)
+        self.assertFalse(self.loaded_marker.exists())
+        self.assertRegex(
+            failed.stderr,
+            r"completed=runtime,executable,plist.*state=unloaded.*inspect with.*rerun install",
+        )
+        self.ok("install", "--apply")
+        self.assertTrue(self.loaded_marker.exists())
 
-env "${test_env[@]}" "$installed_cli" uninstall >"$test_root/uninstall-preview.out"
-rg -q 'planned="True"' "$test_root/uninstall-preview.out" || fail 'uninstall preview did not report its targets'
-[[ -e "$installed_cli" && -e "$runtime_cli" && -e "$plist" ]] || fail 'uninstall preview removed lifecycle files'
-env "${test_env[@]}" "$installed_cli" uninstall --apply >"$test_root/uninstall.out"
-[[ ! -e "$installed_cli" && ! -e "$runtime_cli" && ! -e "$plist" ]] \
-  || fail 'uninstall left installed lifecycle files'
+        notify = self.ok_json("notify-test")
+        self.assertEqual(notify["exit"], 0)  # type: ignore[index]
+        self.assertEqual(notify["auth_mode"], "bearer")  # type: ignore[index]
+        self.assertEqual(notify["payload"]["thread_id"], "macos-session-health")  # type: ignore[index]
 
-echo 'macos-session-health tests passed'
+        query_db = self.root / "query.sqlite3"
+        with sqlite3.connect(query_db) as conn:
+            conn.executescript(
+                """
+                CREATE TABLE snapshots (
+                  id TEXT PRIMARY KEY, started_at TEXT NOT NULL, ended_at TEXT,
+                  hostname TEXT NOT NULL, username TEXT NOT NULL, pid INTEGER NOT NULL,
+                  mode TEXT NOT NULL, app_paths_json TEXT NOT NULL, status TEXT
+                );
+                CREATE TABLE events (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+                  ts TEXT NOT NULL, event TEXT NOT NULL, severity TEXT, data_json TEXT NOT NULL
+                );
+                INSERT INTO snapshots VALUES ('snapshot-1','2026-01-01T00:00:00Z',
+                  '2026-01-01T00:00:01Z','host','user',1,'snapshot','[]','ok');
+                """
+            )
+            conn.execute(
+                "INSERT INTO events (snapshot_id,ts,event,data_json) VALUES (?,?,?,?)",
+                (
+                    "snapshot-1",
+                    "2026-01-01T00:00:00Z",
+                    "condition",
+                    json.dumps({"condition": "spawn_failed", "state": "bad", "value": 1}),
+                ),
+            )
+        conn.close()
+        events = self.ok_json(
+            "--db", str(query_db), "query", "--event", "condition", "--limit", "10",
+            "--format", "json",
+        )
+        self.assertEqual(len(events), 1)  # type: ignore[arg-type]
+        self.assertEqual(events[0]["condition"], "spawn_failed")  # type: ignore[index]
+        self.assertEqual(events[0]["snapshot_status"], "ok")  # type: ignore[index]
+        custom = self.ok_json("--db", str(query_db), "compact", "--format", "json", "--apply")[0]  # type: ignore[index]
+        self.assertEqual(custom["database"], str(query_db))
+        self.assertFalse(custom["service_restarted"])
+
+        with sqlite3.connect(self.health_db) as conn:
+            conn.execute("CREATE TABLE sample (value TEXT)")
+            conn.executemany("INSERT INTO sample VALUES (?)", [("x" * 1000,)] * 100)
+            conn.execute("DELETE FROM sample")
+        conn.close()
+        preview = self.ok_json("compact", "--format", "json")[0]  # type: ignore[index]
+        self.assertTrue(preview["planned"] and preview["service_restart"])
+        self.assertTrue(self.loaded_marker.exists())
+        compacted = self.ok_json("compact", "--format", "json", "--apply")[0]  # type: ignore[index]
+        self.assertTrue(compacted["compacted"] and compacted["service_restarted"])
+        self.assertLessEqual(compacted["after_bytes"], compacted["before_bytes"])
+
+        self.assertIn('planned="True"', self.ok("uninstall", installed=True))
+        for path in (self.installed_cli, self.runtime_cli, self.plist):
+            self.assertTrue(path.exists(), path)
+        self.ok("uninstall", "--apply", installed=True)
+        for path in (self.installed_cli, self.runtime_cli, self.plist):
+            self.assertFalse(path.exists(), path)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1443,3 +1443,39 @@ def test_guarded_activation_drops_baked_path_and_guards_starship_binary():
     assert starship.startswith(
         "if [ ! -x /opt/starship/1.0/starship ]; then return 1; fi\n"
     )
+
+
+def test_starship_continuation_prompt_is_baked_as_a_literal(tmp_path: Path) -> None:
+    from scripts.generate_commands import bake_starship_continuation
+    from scripts.generate_models import GenerateSpec
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _fake_tool(
+        bin_dir,
+        "starship",
+        '[ "$*" = "prompt --continuation" ] || exit 9\n'
+        "printf '%%{\\033[90m%%}\\342\\210\\231 it'\\''s\\\\ %s' \"$TERM\"\n",
+    )
+    starship = bin_dir / "starship"
+    spec = GenerateSpec(
+        "function.starship",
+        "starship",
+        command=("starship", "init", "zsh"),
+        environment=(("TERM", "xterm-test"),),
+    )
+    output = bake_starship_continuation(
+        spec, f'PROMPT=x\nPROMPT2="$({starship} prompt --continuation)"\n', tmp_path
+    )
+
+    assert "--continuation" not in output
+    assert output.startswith("PROMPT=x\nPROMPT2=$'")
+    assert output.endswith("'\n")
+    if not (zsh := shutil.which("zsh")):
+        pytest.skip("zsh is unavailable to expand the literal")
+    expanded = subprocess.run(
+        [zsh, "-fc", f"{output.splitlines()[1]}; print -rn -- $PROMPT2"],
+        capture_output=True,
+        check=True,
+    )
+    assert expanded.stdout == "%{\x1b[90m%}∙ it's\\ xterm-test".encode()

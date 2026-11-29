@@ -251,7 +251,6 @@ def test_zsh_atuin_session_has_a_uuid7_timestamp_and_is_unique_per_shell(
         "fi\n"
     )
     command = """
-command -p openssl version >/dev/null || exit 77
 atuin() { print shim; }
 source "$1"
 print -r -- "$ATUIN_SESSION"
@@ -269,8 +268,6 @@ exit $?
         text=True,
         check=False,
     )
-    if completed.returncode == 77:
-        pytest.skip("system openssl is unavailable")
     assert completed.returncode == 0, completed.stderr
     parent, reused, child = completed.stdout.splitlines()
     assert reused == parent and child != parent
