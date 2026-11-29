@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 if [[ $# -eq 1 && ( $1 == -h || $1 == --help ) ]]; then
   echo 'Usage: c'
@@ -10,17 +9,11 @@ if (( $# != 0 )); then
   echo 'c: no arguments accepted; use --help' >&2
   exit 2
 fi
-if command -v pbcopy >/dev/null 2>&1; then
-  exec pbcopy
-elif [[ -n ${WAYLAND_DISPLAY:-} ]] && command -v wl-copy >/dev/null 2>&1; then
-  exec wl-copy
-elif command -v xclip >/dev/null 2>&1; then
-  exec xclip -selection clipboard
-elif command -v wl-copy >/dev/null 2>&1; then
-  exec wl-copy
-elif command -v putclip >/dev/null 2>&1; then
-  exec putclip
-else
-  echo "no clipboard tool found (pbcopy/wl-copy/xclip/putclip)" >&2
-  exit 1
-fi
+has() { command -v "$1" >/dev/null 2>&1; }
+has pbcopy && exec pbcopy
+[[ -n ${WAYLAND_DISPLAY:-} ]] && has wl-copy && exec wl-copy
+has xclip && exec xclip -selection clipboard
+has wl-copy && exec wl-copy
+has putclip && exec putclip
+echo "no clipboard tool found (pbcopy/wl-copy/xclip/putclip)" >&2
+exit 1

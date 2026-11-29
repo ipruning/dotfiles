@@ -1,46 +1,34 @@
-#!/usr/bin/env bash
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""Open a three-pane Ghostty dev layout.
 
-set -euo pipefail
+  ┌──────────┬──────────┐
+  │          │ lazygit  │
+  │   amp    ├──────────┤
+  │          │  yazi    │
+  └──────────┴──────────┘
 
-# amp-ghostty — Open a 3-pane Ghostty dev layout
-#
-# Usage: amp-ghostty [directory]
-#
-#   ┌──────────┬──────────┐
-#   │          │ lazygit  │
-#   │   amp    ├──────────┤
-#   │          │  yazi    │
-#   └──────────┴──────────┘
-#
-# Requires Ghostty 1.4+ with AppleScript enabled.
-if [[ $# -eq 1 && ( $1 == -h || $1 == --help ) ]]; then
-  echo 'Usage: amp-ghostty [directory]'
-  echo 'Open amp, lazygit, and yazi in a new three-pane Ghostty tab.'
-  echo 'Requires macOS, Ghostty 1.4+ (macos-applescript enabled), Automation access, osascript, amp, lazygit, yazi.'
-  exit 0
-fi
-if (( $# > 1 )) || [[ ${1:-} == -* || ( $# -eq 1 && -z $1 ) ]]; then
-  echo 'amp-ghostty: expected at most one directory; use --help' >&2
-  exit 2
-fi
-if [[ $OSTYPE != darwin* ]]; then
-  echo 'amp-ghostty: macOS is required' >&2
-  exit 1
-fi
+Requires Ghostty 1.4+ with AppleScript enabled.
+"""
 
-dir="${1:-$(pwd)}"
-dir="$(cd "$dir" && pwd -P)" || { echo "directory not found: $1" >&2; exit 1; }
+from __future__ import annotations
 
-for cmd in osascript amp lazygit yazi; do
-  command -v "$cmd" >/dev/null 2>&1 || { echo "required: $cmd" >&2; exit 1; }
-done
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
-printf -v dir_q '%q' "$dir"
-amp_command="cd $dir_q && amp"
-lazygit_command="cd $dir_q && lazygit"
-yazi_command="cd $dir_q && yazi"
-
-osascript - "$amp_command" "$lazygit_command" "$yazi_command" <<'APPLESCRIPT'
+USAGE = """\
+Usage: amp-ghostty [directory]
+Open amp, lazygit, and yazi in a new three-pane Ghostty tab.
+Requires macOS, Ghostty 1.4+ (macos-applescript enabled), Automation access, \
+osascript, amp, lazygit, yazi."""
+# Commands arrive as argv, never interpolated into the script text.
+APPLESCRIPT = """\
 on sendCommand(commandText, targetTerminal)
   tell application id "com.mitchellh.ghostty"
     input text commandText to targetTerminal
@@ -74,4 +62,44 @@ on run argv
   my sendCommand(item 3 of argv, yaziTerminal)
   tell application id "com.mitchellh.ghostty" to focus ampTerminal
 end run
-APPLESCRIPT
+"""
+
+
+def shell_quote(value: str) -> str:
+    """Quote for Bash and Zsh without a literal newline, which typed input would submit."""
+    return shlex.quote(value).replace("\n", "'$'\\n''")
+
+
+def main(argv: list[str]) -> int:
+    if argv in (["-h"], ["--help"]):
+        print(USAGE)
+        return 0
+    if len(argv) > 1 or (argv and (not argv[0] or argv[0].startswith("-"))):
+        print(
+            "amp-ghostty: expected at most one directory; use --help", file=sys.stderr
+        )
+        return 2
+    # Like Bash, an inherited OSTYPE selects the platform.
+    if not (os.environ.get("OSTYPE") or sys.platform).startswith("darwin"):
+        print("amp-ghostty: macOS is required", file=sys.stderr)
+        return 1
+
+    directory = Path(argv[0] if argv else Path.cwd())
+    if not directory.is_dir():
+        print(f"directory not found: {directory}", file=sys.stderr)
+        return 1
+
+    for command in ("osascript", "amp", "lazygit", "yazi"):
+        if shutil.which(command) is None:
+            print(f"required: {command}", file=sys.stderr)
+            return 1
+
+    cd = f"cd {shell_quote(str(directory.resolve()))} && "
+    commands = [cd + program for program in ("amp", "lazygit", "yazi")]
+    return subprocess.run(
+        ["osascript", "-", *commands], input=APPLESCRIPT, text=True, check=False
+    ).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
