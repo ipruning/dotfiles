@@ -3,3 +3,9 @@
 # macOS may run /etc/zprofile/path_helper after `.zshenv`, so re-assert the
 # shared ordering for login shells if the helper function is available.
 (( $+functions[_dotfiles_core_path] )) && _dotfiles_core_path
+
+# SSH logins do not unlock the login keychain, so gh cannot read its tokens.
+# Prompt for the password once when the keychain is still locked.
+if [[ -n $SSH_CONNECTION && -t 0 ]] && ! security show-keychain-info ~/Library/Keychains/login.keychain-db 2>/dev/null; then
+    security unlock-keychain ~/Library/Keychains/login.keychain-db
+fi
