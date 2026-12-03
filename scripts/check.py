@@ -6,9 +6,12 @@ import argparse
 import json
 import os
 import platform
+import shlex
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+
+from ruamel.yaml import YAML, YAMLError
 
 from .check_git import private_git_findings
 from .check_herdr import inspect_herdr
@@ -139,6 +142,70 @@ def _host_policy_finding(home: Path) -> tuple[Finding | None, HostPolicy | None]
             path if path.is_file() else None,
         ),
         policy,
+    )
+
+
+def _gh_pager_finding(
+    home: Path,
+    *,
+    executable_finder: ExecutableFinder,
+) -> Finding | None:
+    config_path = home / ".config/gh/config.yml"
+    if not config_path.is_file():
+        return None
+    try:
+        data = YAML(typ="safe").load(config_path.read_text())
+    except (OSError, YAMLError) as error:
+        return Finding(
+            "gh.pager",
+            Severity.WARN,
+            "gh.pager_unreadable",
+            f"gh configuration could not be parsed: {error}",
+            config_path,
+            "Inspect ~/.config/gh/config.yml or preview with mise run restore -- gh.",
+        )
+    if not isinstance(data, dict):
+        return None
+    pager = data.get("pager")
+    if not isinstance(pager, str) or not pager.strip():
+        return None
+    try:
+        tokens = shlex.split(pager)
+    except ValueError:
+        return Finding(
+            "gh.pager",
+            Severity.WARN,
+            "gh.pager_invalid",
+            "gh pager configuration has invalid shell quoting",
+            config_path,
+            "Update ~/.config/gh/config.yml (preview with mise run restore -- gh).",
+        )
+    if not tokens:
+        return None
+    command = tokens[0]
+    command_path = Path(command).expanduser()
+    resolved = (
+        str(command_path)
+        if command_path.is_absolute()
+        and command_path.is_file()
+        and os.access(command_path, os.X_OK)
+        else executable_finder(command)
+    )
+    if resolved:
+        return Finding(
+            "gh.pager",
+            Severity.OK,
+            "gh.pager_ready",
+            f"gh pager executable '{command}' is available",
+            Path(resolved),
+        )
+    return Finding(
+        "gh.pager",
+        Severity.WARN,
+        "gh.pager_missing",
+        f"gh pager executable '{command}' is not available on PATH",
+        config_path,
+        "Sync ~/.config/gh/config.yml (preview with mise run restore -- gh) or install the configured pager.",
     )
 
 
@@ -472,6 +539,8 @@ def inspect_host(
         ),
     ))
     findings.extend(inspect_herdr(home))
+    if gh_pager := _gh_pager_finding(home, executable_finder=executable_finder):
+        findings.append(gh_pager)
     for command in ("atuin", "zoxide", "hunk", "lazygit", "lazydocker"):
         findings.append(
             _check_executable(

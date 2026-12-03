@@ -1736,3 +1736,50 @@ def test_host_paths_warn_when_checkout_is_not_home_dotfiles(tmp_path: Path) -> N
     assert [finding.code for finding in findings] == [
         "reference.repo_location_mismatch"
     ]
+
+
+def test_gh_pager_finding_reports_missing_and_available_executables(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    gh_config = home / ".config/gh/config.yml"
+    gh_config.parent.mkdir(parents=True)
+    gh_config.write_text("git_protocol: https\npager: delta\n")
+
+    missing = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: None,
+    )
+    assert missing is not None
+    assert missing.severity is Severity.WARN
+    assert missing.code == "gh.pager_missing"
+    assert missing.path == gh_config
+    assert "delta" in missing.message
+
+    gh_config.write_text(
+        "pager: \"sh -c 'if command -v hunk >/dev/null; then exec hunk pager; fi'\"\n"
+    )
+    ready = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: "/bin/sh" if name == "sh" else None,
+    )
+    assert ready is not None
+    assert ready.severity is Severity.OK
+    assert ready.code == "gh.pager_ready"
+    assert ready.path == Path("/bin/sh")
+
+
+def test_gh_pager_finding_warns_on_invalid_quoting(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    gh_config = home / ".config/gh/config.yml"
+    gh_config.parent.mkdir(parents=True)
+    gh_config.write_text('pager: "sh -c \'unterminated"\n')
+
+    finding = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: "/bin/sh" if name == "sh" else None,
+    )
+    assert finding is not None
+    assert finding.severity is Severity.WARN
+    assert finding.code == "gh.pager_invalid"
+    assert "unterminated" not in finding.message
