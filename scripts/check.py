@@ -155,12 +155,29 @@ def _gh_pager_finding(
         return None
     try:
         data = YAML(typ="safe").load(config_path.read_text())
-    except (OSError, YAMLError) as error:
+    except (OSError, UnicodeError) as error:
         return Finding(
             "gh.pager",
             Severity.WARN,
             "gh.pager_unreadable",
-            f"gh configuration could not be parsed: {error}",
+            f"gh configuration could not be read ({type(error).__name__})",
+            config_path,
+            "Inspect ~/.config/gh/config.yml or preview with mise run restore -- gh.",
+        )
+    except YAMLError as error:
+        mark = getattr(error, "problem_mark", None)
+        line = getattr(mark, "line", None)
+        column = getattr(mark, "column", None)
+        location = (
+            f" at line {line + 1}, column {column + 1}"
+            if isinstance(line, int) and isinstance(column, int)
+            else ""
+        )
+        return Finding(
+            "gh.pager",
+            Severity.WARN,
+            "gh.pager_unreadable",
+            f"gh configuration could not be parsed ({type(error).__name__}{location})",
             config_path,
             "Inspect ~/.config/gh/config.yml or preview with mise run restore -- gh.",
         )

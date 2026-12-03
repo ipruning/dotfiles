@@ -1783,3 +1783,21 @@ def test_gh_pager_finding_warns_on_invalid_quoting(tmp_path: Path) -> None:
     assert finding.severity is Severity.WARN
     assert finding.code == "gh.pager_invalid"
     assert "unterminated" not in finding.message
+
+
+def test_gh_pager_finding_redacts_malformed_yaml_content(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    gh_config = home / ".config/gh/config.yml"
+    gh_config.parent.mkdir(parents=True)
+    gh_config.write_text('pager: "unterminated_secret_value\n')
+
+    finding = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: "/bin/sh" if name == "sh" else None,
+    )
+    assert finding is not None
+    assert finding.severity is Severity.WARN
+    assert finding.code == "gh.pager_unreadable"
+    assert finding.path == gh_config
+    assert "unterminated_secret_value" not in finding.message
+    assert "ScannerError at line 2, column 1" in finding.message
