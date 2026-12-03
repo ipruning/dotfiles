@@ -14,9 +14,9 @@ dev = [
     "loguru>=0.7.3",
     "pytest>=9.1.1",
     "rich>=15.0.0",
-    "ruff>=0.16.9",
+    "ruff>=0.17.6",
     "tiktoken>=0.14.0",
-    "ty>=0.0.84",
+    "ty>=1.0.0",
     "typer>=0.27.2",
     "youtube-transcript-api>=1.2.4",
 ]
@@ -26,13 +26,14 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.ruff]
+extend-exclude = ["*.md", "services"]
 preview = true
 target-version = "py315"
 
 [tool.ruff.lint]
 # Families that find bugs, enforce one idiom, or modernize code. Not selected:
 # S (test asserts and subprocess are this repository's job), D (docstrings),
-# PLR (complexity thresholds), TC, and E501 (the formatter owns line length).
+# PLR (complexity thresholds), TC, and line-too-long (the formatter owns line length).
 select = [
     "A",
     "ARG",
@@ -60,15 +61,20 @@ select = [
     "UP",
     "W",
     # Compose modules through public names only (see AGENTS.md).
-    "PLC2701",
+    "import-private-name",
 ]
-# PERF401: multi-line finding construction reads better as a loop.
-# PLW1514: Python 3.15 defaults to UTF-8 mode (PEP 686).
-ignore = ["E501", "PERF401", "PLW0717", "PLW1514"]
+# manual-list-comprehension: multi-line finding construction reads better as a loop.
+# unspecified-encoding: Python 3.15 defaults to UTF-8 mode (PEP 686).
+ignore = [
+    "line-too-long",
+    "manual-list-comprehension",
+    "too-many-statements-in-try-clause",
+    "unspecified-encoding",
+]
 
 [tool.ruff.lint.per-file-ignores]
 # These integration tests assert the child process return code explicitly.
-"tests/test_commands.py" = ["PLW1510"]
+"tests/test_commands.py" = ["subprocess-run-without-check"]
 # Test doubles mirror the signatures they replace.
 "tests/**" = ["ARG"]
 
