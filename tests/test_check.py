@@ -1736,3 +1736,204 @@ def test_host_paths_warn_when_checkout_is_not_home_dotfiles(tmp_path: Path) -> N
     assert [finding.code for finding in findings] == [
         "reference.repo_location_mismatch"
     ]
+
+
+def test_gh_pager_finding_reports_missing_and_available_executables(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    gh_config = home / ".config/gh/config.yml"
+    gh_config.parent.mkdir(parents=True)
+    gh_config.write_text("git_protocol: https\npager: delta\n")
+
+    missing = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: None,
+    )
+    assert missing is not None
+    assert missing.severity is Severity.WARN
+    assert missing.code == "gh.pager_missing"
+    assert missing.path == gh_config
+    assert "delta" in missing.message
+
+    gh_config.write_text(
+        "pager: \"sh -c 'if command -v hunk >/dev/null; then exec hunk pager; fi'\"\n"
+    )
+    ready = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: "/bin/sh" if name == "sh" else None,
+    )
+    assert ready is not None
+    assert ready.severity is Severity.OK
+    assert ready.code == "gh.pager_ready"
+    assert ready.path == Path("/bin/sh")
+
+
+def test_gh_pager_finding_warns_on_invalid_quoting(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    gh_config = home / ".config/gh/config.yml"
+    gh_config.parent.mkdir(parents=True)
+    gh_config.write_text('pager: "sh -c \'unterminated"\n')
+
+    finding = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: "/bin/sh" if name == "sh" else None,
+    )
+    assert finding is not None
+    assert finding.severity is Severity.WARN
+    assert finding.code == "gh.pager_invalid"
+    assert "unterminated" not in finding.message
+
+
+def test_gh_pager_finding_redacts_malformed_yaml_content(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    gh_config = home / ".config/gh/config.yml"
+    gh_config.parent.mkdir(parents=True)
+    gh_config.write_text('pager: "unterminated_secret_value\n')
+
+    finding = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: "/bin/sh" if name == "sh" else None,
+    )
+    assert finding is not None
+    assert finding.severity is Severity.WARN
+    assert finding.code == "gh.pager_unreadable"
+    assert finding.path == gh_config
+    assert "unterminated_secret_value" not in finding.message
+    assert "ScannerError at line 2, column 1" in finding.message
+
+
+def test_gh_pager_finding_respects_gh_config_dir_and_xdg_precedence(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    default_config = home / ".config/gh/config.yml"
+    default_config.parent.mkdir(parents=True)
+    default_config.write_text("pager: fallback-pager\n")
+
+    xdg_root = tmp_path / "xdg"
+    xdg_config = xdg_root / "gh/config.yml"
+    xdg_config.parent.mkdir(parents=True)
+    xdg_config.write_text("pager: xdg-pager\n")
+
+    custom_dir = tmp_path / "custom-gh"
+    custom_config = custom_dir / "config.yml"
+    custom_config.parent.mkdir(parents=True)
+    custom_config.write_text("pager: custom-pager\n")
+
+    default_finding = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: None,
+        env={},
+    )
+    assert default_finding is not None
+    assert default_finding.path == default_config
+    assert "fallback-pager" in default_finding.message
+
+    xdg_finding = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: None,
+        env={"XDG_CONFIG_HOME": str(xdg_root)},
+    )
+    assert xdg_finding is not None
+    assert xdg_finding.path == xdg_config
+    assert "xdg-pager" in xdg_finding.message
+
+    custom_finding = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: None,
+        env={
+            "XDG_CONFIG_HOME": str(xdg_root),
+            "GH_CONFIG_DIR": str(custom_dir),
+        },
+    )
+    assert custom_finding is not None
+    assert custom_finding.path == custom_config
+    assert "custom-pager" in custom_finding.message
+
+    report = inspect_host(
+        tmp_path / "repo",
+        home,
+        executable_finder=lambda name: None,
+        system_name="Linux",
+        profile="linux-lite",
+        env={"XDG_CONFIG_HOME": str(xdg_root)},
+    )
+    gh_findings = [f for f in report.findings if f.check == "gh.pager"]
+    assert len(gh_findings) == 1
+    assert gh_findings[0].path == xdg_config
+    assert gh_findings[0].code == "gh.pager_missing"
+
+
+def test_gh_pager_finding_respects_gh_pager_and_pager_env_precedence(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+
+    def finder(name: str) -> str | None:
+        return "/bin/sh" if name == "sh" else None
+
+    # Without config.yml, GH_PAGER and PAGER are still checked.
+    env_missing = check_module._gh_pager_finding(
+        home,
+        executable_finder=finder,
+        env={"GH_PAGER": "delta"},
+    )
+    assert env_missing is not None
+    assert env_missing.severity is Severity.WARN
+    assert env_missing.code == "gh.pager_missing"
+    assert env_missing.path is None
+    assert "GH_PAGER" in env_missing.message
+    assert "delta" in env_missing.message
+
+    pager_fallback = check_module._gh_pager_finding(
+        home,
+        executable_finder=finder,
+        env={"PAGER": "delta"},
+    )
+    assert pager_fallback is not None
+    assert pager_fallback.code == "gh.pager_missing"
+    assert "PAGER" in pager_fallback.message
+
+    # With a valid config.yml, GH_PAGER overrides config while config overrides PAGER.
+    gh_config = home / ".config/gh/config.yml"
+    gh_config.parent.mkdir(parents=True)
+    gh_config.write_text("pager: sh\n")
+
+    overridden_broken = check_module._gh_pager_finding(
+        home,
+        executable_finder=finder,
+        env={"GH_PAGER": "delta"},
+    )
+    assert overridden_broken is not None
+    assert overridden_broken.code == "gh.pager_missing"
+    assert "GH_PAGER" in overridden_broken.message
+
+    config_beats_pager = check_module._gh_pager_finding(
+        home,
+        executable_finder=finder,
+        env={"PAGER": "delta"},
+    )
+    assert config_beats_pager is not None
+    assert config_beats_pager.code == "gh.pager_ready"
+    assert config_beats_pager.path == Path("/bin/sh")
+
+    # Broken config is suppressed when GH_PAGER overrides or disables paging.
+    gh_config.write_text("pager: delta\n")
+    overridden_ok = check_module._gh_pager_finding(
+        home,
+        executable_finder=finder,
+        env={"GH_PAGER": "sh"},
+    )
+    assert overridden_ok is not None
+    assert overridden_ok.code == "gh.pager_ready"
+    assert overridden_ok.path == Path("/bin/sh")
+
+    assert (
+        check_module._gh_pager_finding(
+            home,
+            executable_finder=finder,
+            env={"GH_PAGER": ""},
+        )
+        is None
+    )

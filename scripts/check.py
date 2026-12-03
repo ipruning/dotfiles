@@ -6,9 +6,13 @@ import argparse
 import json
 import os
 import platform
+import shlex
 import shutil
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+from ruamel.yaml import YAML, YAMLError
 
 from .check_git import private_git_findings
 from .check_herdr import inspect_herdr
@@ -139,6 +143,132 @@ def _host_policy_finding(home: Path) -> tuple[Finding | None, HostPolicy | None]
             path if path.is_file() else None,
         ),
         policy,
+    )
+
+
+def _gh_config_path(
+    home: Path,
+    env: Mapping[str, str] | None = None,
+) -> Path:
+    if env is not None:
+        if gh_config_dir := env.get("GH_CONFIG_DIR", "").strip():
+            return Path(gh_config_dir).expanduser() / "config.yml"
+        if xdg_config_home := env.get("XDG_CONFIG_HOME", "").strip():
+            return Path(xdg_config_home).expanduser() / "gh" / "config.yml"
+    return home / ".config/gh/config.yml"
+
+
+def _gh_pager_finding(
+    home: Path,
+    *,
+    executable_finder: ExecutableFinder,
+    env: Mapping[str, str] | None = None,
+) -> Finding | None:
+    config_path = _gh_config_path(home, env)
+    config_pager: str | None = None
+    if config_path.is_file():
+        try:
+            data = YAML(typ="safe").load(config_path.read_text())
+        except (OSError, UnicodeError) as error:
+            return Finding(
+                "gh.pager",
+                Severity.WARN,
+                "gh.pager_unreadable",
+                f"gh configuration could not be read ({type(error).__name__})",
+                config_path,
+                f"Inspect {config_path} or preview with mise run restore -- gh.",
+            )
+        except YAMLError as error:
+            mark = getattr(error, "problem_mark", None)
+            line = getattr(mark, "line", None)
+            column = getattr(mark, "column", None)
+            location = (
+                f" at line {line + 1}, column {column + 1}"
+                if isinstance(line, int) and isinstance(column, int)
+                else ""
+            )
+            return Finding(
+                "gh.pager",
+                Severity.WARN,
+                "gh.pager_unreadable",
+                f"gh configuration could not be parsed ({type(error).__name__}{location})",
+                config_path,
+                f"Inspect {config_path} or preview with mise run restore -- gh.",
+            )
+        if isinstance(data, dict):
+            raw_pager = data.get("pager")
+            if isinstance(raw_pager, str) and raw_pager:
+                config_pager = raw_pager
+
+    pager: str | None = None
+    env_source: str | None = None
+    if env is not None and "GH_PAGER" in env:
+        if not env["GH_PAGER"]:
+            return None
+        pager = env["GH_PAGER"]
+        env_source = "GH_PAGER"
+    elif config_pager is not None:
+        pager = config_pager
+    elif env is not None and env.get("PAGER"):
+        pager = env["PAGER"]
+        env_source = "PAGER"
+    else:
+        return None
+
+    source_path = None if env_source is not None else config_path
+    try:
+        tokens = shlex.split(pager)
+    except ValueError:
+        tokens = []
+    if not tokens:
+        return Finding(
+            "gh.pager",
+            Severity.WARN,
+            "gh.pager_invalid",
+            (
+                f"gh pager from {env_source} is invalid or blank"
+                if env_source is not None
+                else "gh pager configuration has invalid shell quoting or is blank"
+            ),
+            source_path,
+            (
+                f"Update or unset {env_source}."
+                if env_source is not None
+                else f"Update {config_path} (preview with mise run restore -- gh)."
+            ),
+        )
+    command = tokens[0]
+    command_path = Path(command).expanduser()
+    resolved = (
+        str(command_path)
+        if command_path.is_absolute()
+        and command_path.is_file()
+        and os.access(command_path, os.X_OK)
+        else executable_finder(command)
+    )
+    if resolved:
+        return Finding(
+            "gh.pager",
+            Severity.OK,
+            "gh.pager_ready",
+            f"gh pager executable '{command}' is available",
+            Path(resolved),
+        )
+    return Finding(
+        "gh.pager",
+        Severity.WARN,
+        "gh.pager_missing",
+        (
+            f"gh pager executable '{command}' from {env_source} is not available on PATH"
+            if env_source is not None
+            else f"gh pager executable '{command}' is not available on PATH"
+        ),
+        source_path,
+        (
+            f"Update or unset {env_source}, or install the configured pager."
+            if env_source is not None
+            else f"Sync {config_path} (preview with mise run restore -- gh) or install the configured pager."
+        ),
     )
 
 
@@ -408,6 +538,7 @@ def inspect_host(
     executable_finder: ExecutableFinder = shutil.which,
     system_name: str | None = None,
     profile: str | HostProfile = HostProfile.AUTO,
+    env: Mapping[str, str] | None = None,
 ) -> CheckReport:
     """Return explicit required and optional capabilities for this host."""
     active_system = system_name or platform.system()
@@ -472,6 +603,17 @@ def inspect_host(
         ),
     ))
     findings.extend(inspect_herdr(home))
+    effective_env = (
+        env
+        if env is not None
+        else (os.environ if executable_finder is shutil.which else None)
+    )
+    if gh_pager := _gh_pager_finding(
+        home,
+        executable_finder=executable_finder,
+        env=effective_env,
+    ):
+        findings.append(gh_pager)
     for command in ("atuin", "zoxide", "hunk", "lazygit", "lazydocker"):
         findings.append(
             _check_executable(
@@ -654,7 +796,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     repo_root = Path(__file__).resolve().parents[1]
-    report = inspect_host(repo_root, Path.home(), profile=args.profile)
+    report = inspect_host(
+        repo_root,
+        Path.home(),
+        profile=args.profile,
+        env=os.environ,
+    )
     if args.as_json:
         document = finding_document(
             report,
