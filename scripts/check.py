@@ -165,54 +165,78 @@ def _gh_pager_finding(
     env: Mapping[str, str] | None = None,
 ) -> Finding | None:
     config_path = _gh_config_path(home, env)
-    if not config_path.is_file():
+    config_pager: str | None = None
+    if config_path.is_file():
+        try:
+            data = YAML(typ="safe").load(config_path.read_text())
+        except (OSError, UnicodeError) as error:
+            return Finding(
+                "gh.pager",
+                Severity.WARN,
+                "gh.pager_unreadable",
+                f"gh configuration could not be read ({type(error).__name__})",
+                config_path,
+                f"Inspect {config_path} or preview with mise run restore -- gh.",
+            )
+        except YAMLError as error:
+            mark = getattr(error, "problem_mark", None)
+            line = getattr(mark, "line", None)
+            column = getattr(mark, "column", None)
+            location = (
+                f" at line {line + 1}, column {column + 1}"
+                if isinstance(line, int) and isinstance(column, int)
+                else ""
+            )
+            return Finding(
+                "gh.pager",
+                Severity.WARN,
+                "gh.pager_unreadable",
+                f"gh configuration could not be parsed ({type(error).__name__}{location})",
+                config_path,
+                f"Inspect {config_path} or preview with mise run restore -- gh.",
+            )
+        if isinstance(data, dict):
+            raw_pager = data.get("pager")
+            if isinstance(raw_pager, str) and raw_pager:
+                config_pager = raw_pager
+
+    pager: str | None = None
+    env_source: str | None = None
+    if env is not None and "GH_PAGER" in env:
+        if not env["GH_PAGER"]:
+            return None
+        pager = env["GH_PAGER"]
+        env_source = "GH_PAGER"
+    elif config_pager is not None:
+        pager = config_pager
+    elif env is not None and env.get("PAGER"):
+        pager = env["PAGER"]
+        env_source = "PAGER"
+    else:
         return None
-    try:
-        data = YAML(typ="safe").load(config_path.read_text())
-    except (OSError, UnicodeError) as error:
-        return Finding(
-            "gh.pager",
-            Severity.WARN,
-            "gh.pager_unreadable",
-            f"gh configuration could not be read ({type(error).__name__})",
-            config_path,
-            f"Inspect {config_path} or preview with mise run restore -- gh.",
-        )
-    except YAMLError as error:
-        mark = getattr(error, "problem_mark", None)
-        line = getattr(mark, "line", None)
-        column = getattr(mark, "column", None)
-        location = (
-            f" at line {line + 1}, column {column + 1}"
-            if isinstance(line, int) and isinstance(column, int)
-            else ""
-        )
-        return Finding(
-            "gh.pager",
-            Severity.WARN,
-            "gh.pager_unreadable",
-            f"gh configuration could not be parsed ({type(error).__name__}{location})",
-            config_path,
-            f"Inspect {config_path} or preview with mise run restore -- gh.",
-        )
-    if not isinstance(data, dict):
-        return None
-    pager = data.get("pager")
-    if not isinstance(pager, str) or not pager.strip():
-        return None
+
+    source_path = None if env_source is not None else config_path
     try:
         tokens = shlex.split(pager)
     except ValueError:
+        tokens = []
+    if not tokens:
         return Finding(
             "gh.pager",
             Severity.WARN,
             "gh.pager_invalid",
-            "gh pager configuration has invalid shell quoting",
-            config_path,
-            f"Update {config_path} (preview with mise run restore -- gh).",
+            (
+                f"gh pager from {env_source} is invalid or blank"
+                if env_source is not None
+                else "gh pager configuration has invalid shell quoting or is blank"
+            ),
+            source_path,
+            (
+                f"Update or unset {env_source}."
+                if env_source is not None
+                else f"Update {config_path} (preview with mise run restore -- gh)."
+            ),
         )
-    if not tokens:
-        return None
     command = tokens[0]
     command_path = Path(command).expanduser()
     resolved = (
@@ -234,9 +258,17 @@ def _gh_pager_finding(
         "gh.pager",
         Severity.WARN,
         "gh.pager_missing",
-        f"gh pager executable '{command}' is not available on PATH",
-        config_path,
-        f"Sync {config_path} (preview with mise run restore -- gh) or install the configured pager.",
+        (
+            f"gh pager executable '{command}' from {env_source} is not available on PATH"
+            if env_source is not None
+            else f"gh pager executable '{command}' is not available on PATH"
+        ),
+        source_path,
+        (
+            f"Update or unset {env_source}, or install the configured pager."
+            if env_source is not None
+            else f"Sync {config_path} (preview with mise run restore -- gh) or install the configured pager."
+        ),
     )
 
 

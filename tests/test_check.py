@@ -1863,3 +1863,77 @@ def test_gh_pager_finding_respects_gh_config_dir_and_xdg_precedence(
     assert len(gh_findings) == 1
     assert gh_findings[0].path == xdg_config
     assert gh_findings[0].code == "gh.pager_missing"
+
+
+def test_gh_pager_finding_respects_gh_pager_and_pager_env_precedence(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+
+    def finder(name: str) -> str | None:
+        return "/bin/sh" if name == "sh" else None
+
+    # Without config.yml, GH_PAGER and PAGER are still checked.
+    env_missing = check_module._gh_pager_finding(
+        home,
+        executable_finder=finder,
+        env={"GH_PAGER": "delta"},
+    )
+    assert env_missing is not None
+    assert env_missing.severity is Severity.WARN
+    assert env_missing.code == "gh.pager_missing"
+    assert env_missing.path is None
+    assert "GH_PAGER" in env_missing.message
+    assert "delta" in env_missing.message
+
+    pager_fallback = check_module._gh_pager_finding(
+        home,
+        executable_finder=finder,
+        env={"PAGER": "delta"},
+    )
+    assert pager_fallback is not None
+    assert pager_fallback.code == "gh.pager_missing"
+    assert "PAGER" in pager_fallback.message
+
+    # With a valid config.yml, GH_PAGER overrides config while config overrides PAGER.
+    gh_config = home / ".config/gh/config.yml"
+    gh_config.parent.mkdir(parents=True)
+    gh_config.write_text("pager: sh\n")
+
+    overridden_broken = check_module._gh_pager_finding(
+        home,
+        executable_finder=finder,
+        env={"GH_PAGER": "delta"},
+    )
+    assert overridden_broken is not None
+    assert overridden_broken.code == "gh.pager_missing"
+    assert "GH_PAGER" in overridden_broken.message
+
+    config_beats_pager = check_module._gh_pager_finding(
+        home,
+        executable_finder=finder,
+        env={"PAGER": "delta"},
+    )
+    assert config_beats_pager is not None
+    assert config_beats_pager.code == "gh.pager_ready"
+    assert config_beats_pager.path == Path("/bin/sh")
+
+    # Broken config is suppressed when GH_PAGER overrides or disables paging.
+    gh_config.write_text("pager: delta\n")
+    overridden_ok = check_module._gh_pager_finding(
+        home,
+        executable_finder=finder,
+        env={"GH_PAGER": "sh"},
+    )
+    assert overridden_ok is not None
+    assert overridden_ok.code == "gh.pager_ready"
+    assert overridden_ok.path == Path("/bin/sh")
+
+    assert (
+        check_module._gh_pager_finding(
+            home,
+            executable_finder=finder,
+            env={"GH_PAGER": ""},
+        )
+        is None
+    )
