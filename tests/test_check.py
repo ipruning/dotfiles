@@ -1801,3 +1801,65 @@ def test_gh_pager_finding_redacts_malformed_yaml_content(tmp_path: Path) -> None
     assert finding.path == gh_config
     assert "unterminated_secret_value" not in finding.message
     assert "ScannerError at line 2, column 1" in finding.message
+
+
+def test_gh_pager_finding_respects_gh_config_dir_and_xdg_precedence(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    default_config = home / ".config/gh/config.yml"
+    default_config.parent.mkdir(parents=True)
+    default_config.write_text("pager: fallback-pager\n")
+
+    xdg_root = tmp_path / "xdg"
+    xdg_config = xdg_root / "gh/config.yml"
+    xdg_config.parent.mkdir(parents=True)
+    xdg_config.write_text("pager: xdg-pager\n")
+
+    custom_dir = tmp_path / "custom-gh"
+    custom_config = custom_dir / "config.yml"
+    custom_config.parent.mkdir(parents=True)
+    custom_config.write_text("pager: custom-pager\n")
+
+    default_finding = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: None,
+        env={},
+    )
+    assert default_finding is not None
+    assert default_finding.path == default_config
+    assert "fallback-pager" in default_finding.message
+
+    xdg_finding = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: None,
+        env={"XDG_CONFIG_HOME": str(xdg_root)},
+    )
+    assert xdg_finding is not None
+    assert xdg_finding.path == xdg_config
+    assert "xdg-pager" in xdg_finding.message
+
+    custom_finding = check_module._gh_pager_finding(
+        home,
+        executable_finder=lambda name: None,
+        env={
+            "XDG_CONFIG_HOME": str(xdg_root),
+            "GH_CONFIG_DIR": str(custom_dir),
+        },
+    )
+    assert custom_finding is not None
+    assert custom_finding.path == custom_config
+    assert "custom-pager" in custom_finding.message
+
+    report = inspect_host(
+        tmp_path / "repo",
+        home,
+        executable_finder=lambda name: None,
+        system_name="Linux",
+        profile="linux-lite",
+        env={"XDG_CONFIG_HOME": str(xdg_root)},
+    )
+    gh_findings = [f for f in report.findings if f.check == "gh.pager"]
+    assert len(gh_findings) == 1
+    assert gh_findings[0].path == xdg_config
+    assert gh_findings[0].code == "gh.pager_missing"

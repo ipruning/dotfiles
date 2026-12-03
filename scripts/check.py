@@ -8,6 +8,7 @@ import os
 import platform
 import shlex
 import shutil
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -145,12 +146,25 @@ def _host_policy_finding(home: Path) -> tuple[Finding | None, HostPolicy | None]
     )
 
 
+def _gh_config_path(
+    home: Path,
+    env: Mapping[str, str] | None = None,
+) -> Path:
+    if env is not None:
+        if gh_config_dir := env.get("GH_CONFIG_DIR", "").strip():
+            return Path(gh_config_dir).expanduser() / "config.yml"
+        if xdg_config_home := env.get("XDG_CONFIG_HOME", "").strip():
+            return Path(xdg_config_home).expanduser() / "gh" / "config.yml"
+    return home / ".config/gh/config.yml"
+
+
 def _gh_pager_finding(
     home: Path,
     *,
     executable_finder: ExecutableFinder,
+    env: Mapping[str, str] | None = None,
 ) -> Finding | None:
-    config_path = home / ".config/gh/config.yml"
+    config_path = _gh_config_path(home, env)
     if not config_path.is_file():
         return None
     try:
@@ -162,7 +176,7 @@ def _gh_pager_finding(
             "gh.pager_unreadable",
             f"gh configuration could not be read ({type(error).__name__})",
             config_path,
-            "Inspect ~/.config/gh/config.yml or preview with mise run restore -- gh.",
+            f"Inspect {config_path} or preview with mise run restore -- gh.",
         )
     except YAMLError as error:
         mark = getattr(error, "problem_mark", None)
@@ -179,7 +193,7 @@ def _gh_pager_finding(
             "gh.pager_unreadable",
             f"gh configuration could not be parsed ({type(error).__name__}{location})",
             config_path,
-            "Inspect ~/.config/gh/config.yml or preview with mise run restore -- gh.",
+            f"Inspect {config_path} or preview with mise run restore -- gh.",
         )
     if not isinstance(data, dict):
         return None
@@ -195,7 +209,7 @@ def _gh_pager_finding(
             "gh.pager_invalid",
             "gh pager configuration has invalid shell quoting",
             config_path,
-            "Update ~/.config/gh/config.yml (preview with mise run restore -- gh).",
+            f"Update {config_path} (preview with mise run restore -- gh).",
         )
     if not tokens:
         return None
@@ -222,7 +236,7 @@ def _gh_pager_finding(
         "gh.pager_missing",
         f"gh pager executable '{command}' is not available on PATH",
         config_path,
-        "Sync ~/.config/gh/config.yml (preview with mise run restore -- gh) or install the configured pager.",
+        f"Sync {config_path} (preview with mise run restore -- gh) or install the configured pager.",
     )
 
 
@@ -492,6 +506,7 @@ def inspect_host(
     executable_finder: ExecutableFinder = shutil.which,
     system_name: str | None = None,
     profile: str | HostProfile = HostProfile.AUTO,
+    env: Mapping[str, str] | None = None,
 ) -> CheckReport:
     """Return explicit required and optional capabilities for this host."""
     active_system = system_name or platform.system()
@@ -556,7 +571,16 @@ def inspect_host(
         ),
     ))
     findings.extend(inspect_herdr(home))
-    if gh_pager := _gh_pager_finding(home, executable_finder=executable_finder):
+    effective_env = (
+        env
+        if env is not None
+        else (os.environ if executable_finder is shutil.which else None)
+    )
+    if gh_pager := _gh_pager_finding(
+        home,
+        executable_finder=executable_finder,
+        env=effective_env,
+    ):
         findings.append(gh_pager)
     for command in ("atuin", "zoxide", "hunk", "lazygit", "lazydocker"):
         findings.append(
@@ -740,7 +764,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     repo_root = Path(__file__).resolve().parents[1]
-    report = inspect_host(repo_root, Path.home(), profile=args.profile)
+    report = inspect_host(
+        repo_root,
+        Path.home(),
+        profile=args.profile,
+        env=os.environ,
+    )
     if args.as_json:
         document = finding_document(
             report,
