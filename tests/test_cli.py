@@ -56,6 +56,7 @@ def test_mise_python_tasks_never_sync_dependencies_implicitly(tmp_path: Path) ->
         "fd": "aqua:sharkdp/fd",
         "gitleaks": "aqua:gitleaks/gitleaks",
         "jq": "aqua:jqlang/jq",
+        "prek": "aqua:j178/prek",
         "ripgrep": "aqua:BurntSushi/ripgrep",
         "rumdl": "aqua:rvben/rumdl",
         "shellcheck": "aqua:koalaman/shellcheck",

@@ -1,0 +1,26 @@
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "ruff-check"
+name = "Ruff lint"
+entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked ruff check --force-exclude"
+language = "system"
+types_or = ["python", "pyproject"]
+require_serial = true
+
+[[repos.hooks]]
+id = "ruff-format"
+name = "Ruff format"
+entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked ruff format --check --force-exclude"
+language = "system"
+types = ["python"]
+require_serial = true
+
+[[repos.hooks]]
+id = "ty"
+name = "ty typecheck"
+entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked ty check"
+language = "system"
+pass_filenames = false
+always_run = true
