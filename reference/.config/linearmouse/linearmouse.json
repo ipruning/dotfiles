@@ -13,7 +13,8 @@
       },
       "pointer" : {
         "acceleration" : 2,
-        "disableAcceleration" : true
+        "disableAcceleration" : true,
+        "hardwareDPI" : 1600
       }
     },
     {
