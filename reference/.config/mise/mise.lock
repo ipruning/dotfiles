@@ -118,20 +118,20 @@ url = "https://github.com/agavra/tuicr/releases/download/v0.30.0/tuicr-0.30.0-aa
 url_api = "https://api.github.com/repos/agavra/tuicr/releases/assets/782970848"
 
 [[tools."github:jihuanshe/linear"]]
-version = "0.0.1794775036-g9ba37ee"
+version = "0.0.1796262650-g4d580e2"
 backend = "github:jihuanshe/linear"
 specifiers = ["latest"]
 
 [tools."github:jihuanshe/linear"."platforms.linux-x64"]
-checksum = "sha256:2df15b70640652eb530fe2a4329cd5628ec7f82abfda1e90a8fdf3e25b3a3201"
-url = "https://github.com/jihuanshe/linear/releases/download/0.0.1794775036-g9ba37ee/linear-x86_64-unknown-linux-gnu.tar.xz"
-url_api = "https://api.github.com/repos/jihuanshe/linear/releases/assets/752281782"
+checksum = "sha256:a1267217942dc06e82d3fecae19792db79f18122c37ad7bc7759f6922b97be53"
+url = "https://github.com/jihuanshe/linear/releases/download/0.0.1796262650-g4d580e2/linear-x86_64-unknown-linux-gnu.tar.xz"
+url_api = "https://api.github.com/repos/jihuanshe/linear/releases/assets/825040757"
 provenance = "github-attestations"
 
 [tools."github:jihuanshe/linear"."platforms.macos-arm64"]
-checksum = "sha256:0c2587c91b2ce378e595081f84dcee7d547b7bf7fc690a39acb469eeaa9fff0f"
-url = "https://github.com/jihuanshe/linear/releases/download/0.0.1794775036-g9ba37ee/linear-aarch64-apple-darwin.tar.xz"
-url_api = "https://api.github.com/repos/jihuanshe/linear/releases/assets/752281315"
+checksum = "sha256:8ed462eb5cd23ee5d4d023d6ece04b14b4ef774d4fcb21fa8746b9d78863fb35"
+url = "https://github.com/jihuanshe/linear/releases/download/0.0.1796262650-g4d580e2/linear-aarch64-apple-darwin.tar.xz"
+url_api = "https://api.github.com/repos/jihuanshe/linear/releases/assets/825040268"
 provenance = "github-attestations"
 
 [[tools."github:larksuite/cli"]]
@@ -162,7 +162,7 @@ url = "https://github.com/lycorp-jp/sim-use/releases/download/v0.16.1/sim-use-v0
 url_api = "https://api.github.com/repos/lycorp-jp/sim-use/releases/assets/766082072"
 
 [[tools."github:s2-streamstore/s2"]]
-version = "0.50.0"
+version = "0.52.0"
 backend = "github:s2-streamstore/s2"
 specifiers = ["latest"]
 
@@ -170,16 +170,16 @@ specifiers = ["latest"]
 version_prefix = "s2-cli-v"
 
 [tools."github:s2-streamstore/s2"."platforms.linux-x64"]
-checksum = "sha256:aa2ba1917bb513cb6192a64f962e72d567e641970447107f7044e6b73823c9fe"
+checksum = "sha256:322497c7301b0784e10e9019cf8f1c301d34cd2580b32abdc07d675b4be15296"
 checksum_source = "mise-versions"
-url = "https://github.com/s2-streamstore/s2/releases/download/s2-cli-v0.50.0/s2-x86_64-unknown-linux-gnu.zip"
-url_api = "https://api.github.com/repos/s2-streamstore/s2/releases/assets/789613282"
+url = "https://github.com/s2-streamstore/s2/releases/download/s2-cli-v0.52.0/s2-x86_64-unknown-linux-gnu.zip"
+url_api = "https://api.github.com/repos/s2-streamstore/s2/releases/assets/806970617"
 
 [tools."github:s2-streamstore/s2"."platforms.macos-arm64"]
-checksum = "sha256:89873af5cf85d5c10fe9ad7f1127558495c389290208cefdf69588556b5a6939"
+checksum = "sha256:0e0f9b872ee41d57319c65f2ab2f8da3c082dd619c26a422438b04bec446b613"
 checksum_source = "mise-versions"
-url = "https://github.com/s2-streamstore/s2/releases/download/s2-cli-v0.50.0/s2-aarch64-apple-darwin.zip"
-url_api = "https://api.github.com/repos/s2-streamstore/s2/releases/assets/789613226"
+url = "https://github.com/s2-streamstore/s2/releases/download/s2-cli-v0.52.0/s2-aarch64-apple-darwin.zip"
+url_api = "https://api.github.com/repos/s2-streamstore/s2/releases/assets/806970555"
 
 [[tools.gitleaks]]
 version = "8.30.1"
@@ -300,17 +300,17 @@ signer = "sigstore-oidc:https://github.com/jdx/mr-boxington/.github/workflows/re
 repository_ids = { repository = "1340721957" }
 
 [[tools.node]]
-version = "26.13.1"
+version = "26.14.0"
 backend = "core:node"
 specifiers = ["latest"]
 
 [tools.node."platforms.linux-x64"]
-checksum = "sha256:518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778"
-url = "https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.gz"
+checksum = "sha256:a7fa9204c3f21869de0e3e6658ad8fbd119ade99de373d5791c3b72a7f34341c"
+url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.gz"
 
 [tools.node."platforms.macos-arm64"]
-checksum = "sha256:aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735"
-url = "https://nodejs.org/dist/v26.13.1/node-v26.13.1-darwin-arm64.tar.gz"
+checksum = "sha256:1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a1fe"
+url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-darwin-arm64.tar.gz"
 
 [[tools."npm:@excalidraw/cli"]]
 version = "1.2.0"
@@ -323,7 +323,7 @@ allow_low_downloads = "true"
 
 [[tools."npm:@openai/codex-security"]]
 version = "0.11.0"
-aube = { path = "locks/npm-openai-codex-security/0.11.0~19b6a9e3", digest = "sha256:fd5128daffc395ff666510405420cbd1a2666268e2ed4d4102f0eba4da076540" }
+aube = { path = "locks/npm-openai-codex-security/0.11.0~19b6a9e3", digest = "sha256:51181abf452807bd4a56bda69a5fad0f98fb8d03e2764a75d0b0546f31703c2e" }
 backend = "npm:@openai/codex-security"
 specifiers = ["latest"]
 
@@ -332,7 +332,7 @@ allow_low_downloads = "true"
 
 [[tools."npm:@roam-research/roam-cli"]]
 version = "0.11.1"
-aube = { path = "locks/npm-roam-research-roam-cli/0.11.1~49653eac", digest = "sha256:5bb71ed9e38f6dc0171f113ef051e568fe0ae8008b7a0eae777d8887ad6e01bd" }
+aube = { path = "locks/npm-roam-research-roam-cli/0.11.1~49653eac", digest = "sha256:12abea2f58e63ccf50b64c4b51ef71253af8922ab269f92ce7f880b417a3456e" }
 backend = "npm:@roam-research/roam-cli"
 specifiers = ["latest"]
 
@@ -340,8 +340,8 @@ specifiers = ["latest"]
 allow_low_downloads = "true"
 
 [[tools."npm:agent-device"]]
-version = "0.21.44"
-aube = { path = "locks/npm-agent-device/0.21.44", digest = "sha256:071b806a014be885a18d57e0c6a1640b9f868356a549d6df85331e484ee6f67e" }
+version = "0.21.45"
+aube = { path = "locks/npm-agent-device/0.21.45", digest = "sha256:0148362a2a7b3adf9a90425dd8945f237ee0e1bba2a2d7e9494ad74f9d2c7b58" }
 backend = "npm:agent-device"
 specifiers = ["latest"]
 
@@ -352,27 +352,27 @@ backend = "npm:cf"
 specifiers = ["latest"]
 
 [[tools.pnpm]]
-version = "12.23.0"
+version = "12.25.1"
 backend = "aqua:pnpm/pnpm"
 specifiers = ["latest"]
 
 [tools.pnpm."platforms.linux-x64"]
-checksum = "sha256:b515e29f2ac1adc0fbe63173414a6682827baff24f17e7ad3476821bdef236ac"
-url = "https://github.com/pnpm/pnpm/releases/download/v12.23.0/pnpm-linux-x64.tar.gz"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/779077165"
+checksum = "sha256:390495e98adbed7ff00d8c2828d68ee39ad0b5bd95490e1e1be745e5fdbb7723"
+url = "https://github.com/pnpm/pnpm/releases/download/v12.25.1/pnpm-linux-x64.tar.gz"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/810135310"
 provenance = "github-attestations"
 
 [tools.pnpm."platforms.macos-arm64"]
-checksum = "sha256:52bb314bf0d48928fc15126ccce42aa199275e29018bef112a04ae8acdcaaf14"
-url = "https://github.com/pnpm/pnpm/releases/download/v12.23.0/pnpm-darwin-arm64.tar.gz"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/779077158"
+checksum = "sha256:4085aac529c6583d0e6805079a4826faec4f1dbf7c6b5bceb178badf7b58d489"
+url = "https://github.com/pnpm/pnpm/releases/download/v12.25.1/pnpm-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/810135316"
 provenance = "github-attestations"
 
 [[tools."pypi:google-colab-cli"]]
 version = "0.8.0"
 backend = "pypi:google-colab-cli"
 specifiers = ["latest"]
-uv = { path = "locks/pypi-google-colab-cli/0.8.0", digest = "sha256:413069c5ebb2eabe9fbb2f7c29feefd1a5910c1866fb206852e2a9ba5eec90f5" }
+uv = { path = "locks/pypi-google-colab-cli/0.8.0", digest = "sha256:5974304df90318a40521128d40a1c08a4c954d6324019ca6bb1e92c97f1cde8c" }
 
 [[tools.python]]
 version = "3.15.2"
@@ -411,26 +411,26 @@ url = "https://github.com/jdx/ruby/releases/download/4.0.10-1/ruby-4.0.10.macos.
 provenance = "github-attestations"
 
 [[tools.rust]]
-version = "1.100.0"
+version = "1.100.1"
 backend = "core:rust"
 specifiers = ["latest"]
 
 [[tools.skillshare]]
-version = "0.33.0"
+version = "0.35.0"
 backend = "aqua:runkids/skillshare"
 specifiers = ["latest"]
 
 [tools.skillshare."platforms.linux-x64"]
-checksum = "sha256:de93ffe99bcb833e23058424aa1fdcd096f291dbf4aa4146ddfdbb0a9929defe"
+checksum = "sha256:7bdbcf0e3adc2085539dface84b6eb4d2eafdf6292b6ccd3c49bab2df5e50bbd"
 checksum_source = "mise-versions"
-url = "https://github.com/runkids/skillshare/releases/download/v0.33.0/skillshare_0.33.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/runkids/skillshare/releases/assets/796763624"
+url = "https://github.com/runkids/skillshare/releases/download/v0.35.0/skillshare_0.35.0_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/runkids/skillshare/releases/assets/811729768"
 
 [tools.skillshare."platforms.macos-arm64"]
-checksum = "sha256:a0117e48c456aa80788059b1df8c30c465bd1b93f9208c091f41f33a5780abaf"
+checksum = "sha256:bd7e93d704b57998fc6eba76a88eab6e838137c95b7d966adba269bd68a9683a"
 checksum_source = "mise-versions"
-url = "https://github.com/runkids/skillshare/releases/download/v0.33.0/skillshare_0.33.0_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/runkids/skillshare/releases/assets/796763524"
+url = "https://github.com/runkids/skillshare/releases/download/v0.35.0/skillshare_0.35.0_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/runkids/skillshare/releases/assets/811729765"
 
 [[tools.starship]]
 version = "1.27.0"
