@@ -36,6 +36,10 @@ def native_updaters(home: Path) -> tuple[NativeUpdater, ...]:
         ),
         NativeUpdater(UpdateStep("amp", "amp", ("amp", "update"), 300), (".amp/bin",)),
         NativeUpdater(
+            UpdateStep("agy", "agy", ("agy", "update"), 600),
+            (".local/bin",),
+        ),
+        NativeUpdater(
             UpdateStep(
                 "claude",
                 "claude",

@@ -218,12 +218,13 @@ and runs them only with `--apply`.
 - `mise self-update` (standalone owner only), `mise install --locked` for
   installed shared tools, and `mise reshim --force`;
 - `gh extension upgrade --all`, `tldr --update`, and `ya pkg install`;
-- native self-updaters for Sprite, Amp, Claude Code, Tigris, Herdr, Pi, Codex,
-  Droid, Grok, Claude Science, Notion `ntn`, Rotom, and `jh`, only when the
-  executable lives in that tool's own install root (mise, Homebrew, and unknown
-  owners are skipped). Tigris and `ntn` must be user installs in
-  `~/.local/bin`; `jh upgrade` needs a valid `jh auth login --remote` session.
-  Inside a Herdr session (`HERDR_ENV=1`), Herdr's self-update is skipped;
+- native self-updaters for Sprite, Amp, Antigravity (`agy`), Claude Code, Tigris,
+  Herdr, Pi, Codex, Droid, Grok, Claude Science, Notion `ntn`, Rotom, and `jh`,
+  only when the executable lives in that tool's own install root (mise,
+  Homebrew, and unknown owners are skipped). Tigris, `agy`, and `ntn` must be
+  user installs in `~/.local/bin`; `jh upgrade` needs a valid `jh auth login
+  --remote` session. Inside a Herdr session (`HERDR_ENV=1`), Herdr's self-update
+  is skipped;
 - finally `generate --offline`.
 
 `update` never changes the shared declaration, installs missing tools, restores

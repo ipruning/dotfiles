@@ -34,6 +34,7 @@ def _fake_tool(
     delay_seconds: float = 0,
 ) -> None:
     native_dir = {
+        "agy": ".local/bin",
         "amp": ".amp/bin",
         "claude": ".local/share/claude/versions",
         "pi": ".pi/agent/install",
@@ -203,7 +204,7 @@ def test_update_previews_exact_plan_by_default_without_running_tools(
         ),
         ("amp", "planned", [str(tmp_path / "bin/amp"), "update"]),
     ]
-    assert document["summary"] == {"planned": 7, "skipped": 16}
+    assert document["summary"] == {"planned": 7, "skipped": 17}
     assert document["notes"] == [
         (
             "planned means the updater command is available; each updater "
@@ -236,7 +237,17 @@ def test_update_previews_exact_plan_by_default_without_running_tools(
 
 
 def test_update_apply_runs_curl_installed_self_updaters(tmp_path: Path) -> None:
-    tools = ("tigris", "codex", "droid", "grok", "claude-science", "ntn", "rotom", "jh")
+    tools = (
+        "agy",
+        "tigris",
+        "codex",
+        "droid",
+        "grok",
+        "claude-science",
+        "ntn",
+        "rotom",
+        "jh",
+    )
     completed, log_path = _run_update(tmp_path, "--apply", "--json", tools=tools)
 
     document = json.loads(completed.stdout)
@@ -547,7 +558,7 @@ def test_update_runs_available_tools_in_order_and_reports_skips(tmp_path: Path) 
     document = json.loads(completed.stdout)
     assert document["apply"] is True
     assert document["ok"] is True
-    assert document["summary"] == {"skipped": 16, "succeeded": 7}
+    assert document["summary"] == {"skipped": 17, "succeeded": 7}
     assert [
         (step["name"], step["status"], step["exit_code"])
         for step in document["steps"]
@@ -626,7 +637,7 @@ def test_update_human_output_announces_commands_before_summary(tmp_path: Path) -
     assert completed.stdout.splitlines()[0].endswith(" && brew update")
     assert "SUCCEEDED brew.metadata" in completed.stdout
     assert ("Next:\n  mise run check\n") in completed.stdout
-    assert "Summary: 7 succeeded, 16 skipped" in completed.stdout
+    assert "Summary: 7 succeeded, 17 skipped" in completed.stdout
 
 
 @pytest.mark.parametrize("capture_output", [False, True])
