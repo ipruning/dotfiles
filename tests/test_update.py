@@ -368,6 +368,20 @@ def test_update_leaves_host_selected_mise_self_update_to_its_owner(
     )
 
 
+def test_update_runs_yazi_install_with_discard(tmp_path: Path) -> None:
+    report = plan_updates(
+        tmp_path / "home",
+        executable_finder=lambda tool: "/tools/ya" if tool == "ya" else None,
+    )
+
+    yazi = next(
+        result for result in report.results if result.step.name == "yazi.packages"
+    )
+
+    assert yazi.status is Status.PLANNED
+    assert yazi.step.command == ("ya", "pkg", "install", "--discard")
+
+
 def test_update_runs_sprite_upgrade(
     tmp_path: Path,
 ) -> None:

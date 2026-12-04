@@ -47,7 +47,8 @@ def _yazi_packages(
     repo_root: Path, home: Path, executable_finder: ExecutableFinder
 ) -> UpdateResult:
     # `ya pkg upgrade` rewrites package.toml revisions; `update` only runs
-    # `ya pkg install`, which deploys the revisions committed here.
+    # `ya pkg install --discard`, which deploys the revisions committed here
+    # even when a plugin directory on another host still holds an older hash.
     step = UpdateStep("yazi.packages", "ya", ("ya", "pkg", "upgrade"), 300, cwd=home)
     executable = executable_finder("ya")
     if executable is None:

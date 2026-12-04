@@ -217,7 +217,7 @@ and runs them only with `--apply`.
 - `brew update`, `brew upgrade --formula`, and `brew upgrade --cask` (no sudo);
 - `mise self-update` (standalone owner only), `mise install --locked` for
   installed shared tools, and `mise reshim --force`;
-- `gh extension upgrade --all`, `tldr --update`, and `ya pkg install`;
+- `gh extension upgrade --all`, `tldr --update`, and `ya pkg install --discard`;
 - native self-updaters for Sprite, Amp, Antigravity (`agy`), Claude Code, Tigris,
   Herdr, Pi, Codex, Droid, Grok, Claude Science, Notion `ntn`, Rotom, and `jh`,
   only when the executable lives in that tool's own install root (mise,
