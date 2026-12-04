@@ -85,12 +85,12 @@ alt-c = "exec-and-forget open -a /Applications/Claude.app"
 alt-e = "exec-and-forget open -a /Applications/Zed.app"
 alt-p = "exec-and-forget open -a /Applications/WeChat.app"
 alt-r = 'exec-and-forget open -a /Applications/Roam\ Research.app'
-alt-s = "exec-and-forget open -a /Applications/Ghostty.app"
+alt-s = "exec-and-forget open -a /Applications/Rex.app"
 alt-t = "exec-and-forget open -a /Applications/Linear.app"
 alt-w = 'exec-and-forget open -a /Applications/Google\ Chrome.app'
 
-# `alt-s` activates Ghostty; `alt-enter` deliberately creates a new window.
-alt-enter = '''exec-and-forget osascript -e 'tell application id "com.mitchellh.ghostty" to new window' '''
+# `alt-s` activates Rex; `alt-enter` deliberately creates a new window.
+alt-enter = '''exec-and-forget osascript -e 'tell application id "com.superlogical.rex" to perform "client.window.new"' '''
 
 cmd-m = []
 cmd-h = []

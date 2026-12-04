@@ -982,6 +982,40 @@ def test_zsh_env_derives_root_and_rejects_invalid_override(tmp_path: Path) -> No
 
 
 @requires_zsh
+@pytest.mark.parametrize("term_program", ["zed", "ghostty", "rex"])
+def test_zsh_env_selects_zed_editor_for_supported_terminals(
+    tmp_path: Path,
+    term_program: str,
+) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    env_file = repo_root / "shell/zsh/env.zsh"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    zed = bin_dir / "zed"
+    zed.write_text("#!/bin/sh\nexit 0\n")
+    zed.chmod(0o755)
+
+    completed = subprocess.run(
+        [
+            "zsh",
+            "-dfc",
+            f'source "{env_file}"; print -r -- "$EDITOR"; print -r -- "$VISUAL"',
+        ],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "TERM_PROGRAM": term_program,
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.splitlines() == [f"{zed} --wait", f"{zed} --wait"]
+
+
+@requires_zsh
 def test_openv_reads_environment_once_and_surfaces_op_failure(tmp_path: Path) -> None:
     repo_root = Path(__file__).resolve().parents[1]
     env_file = repo_root / "shell/zsh/env.zsh"

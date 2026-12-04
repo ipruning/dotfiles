@@ -24,7 +24,7 @@ setopt interactivecomments
 if [[ "$TERM_PROGRAM" == "vscode" && -n ${commands[cursor]:-} ]]; then
   export EDITOR="${commands[cursor]} --wait"
   export VISUAL="$EDITOR"
-elif [[ ( "$TERM_PROGRAM" == "zed" || "$TERM_PROGRAM" == "ghostty" ) && -n ${commands[zed]:-} ]]; then
+elif [[ ( "$TERM_PROGRAM" == "zed" || "$TERM_PROGRAM" == "ghostty" || "$TERM_PROGRAM" == "rex" ) && -n ${commands[zed]:-} ]]; then
   export EDITOR="${commands[zed]} --wait"
   export VISUAL="$EDITOR"
 elif [[ -z ${EDITOR:-} ]]; then
