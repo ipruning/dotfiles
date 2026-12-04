@@ -522,6 +522,58 @@ def test_zshenv_exposes_user_and_mise_commands_without_repo_bins_on_linux(
 
 
 @requires_zsh
+def test_zshenv_exposes_rex_cli_on_macos_when_installed(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    zshenv = repo_root / "reference/.zshenv"
+    home = tmp_path / "home"
+    rex_bin = (
+        home
+        / "Library/Application Support/com.superlogical.rex"
+        / "RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
+    )
+    rex_bin.mkdir(parents=True)
+    rex = rex_bin / "rex"
+    rex.write_text("#!/bin/sh\nexit 0\n")
+    rex.chmod(0o755)
+
+    macos = subprocess.run(
+        [
+            "zsh",
+            "-dfc",
+            (
+                f'OSTYPE=darwin24; source "{zshenv}"; source "{zshenv}"; '
+                'command -v rex; print -r -- "$PATH"'
+            ),
+        ],
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    linux = subprocess.run(
+        [
+            "zsh",
+            "-dfc",
+            (
+                f'OSTYPE=linux-gnu; source "{zshenv}"; '
+                'command -v rex || print -r -- "rex missing"'
+            ),
+        ],
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert macos.returncode == 0, macos.stderr
+    rex_path, loaded_path = macos.stdout.splitlines()
+    assert rex_path == str(rex)
+    assert loaded_path.split(":").count(str(rex_bin)) == 1
+    assert linux.returncode == 0, linux.stderr
+    assert linux.stdout.strip() == "rex missing"
+
+
+@requires_zsh
 def test_interactive_zsh_resolves_mise_tools_through_shims_for_humans_and_agents(
     tmp_path: Path,
 ) -> None:
