@@ -26,9 +26,10 @@ def native_updaters(home: Path) -> tuple[NativeUpdater, ...]:
                 "sprite",
                 ("sprite", "upgrade"),
                 300,
-                # `sprite upgrade` treats a declined/closed prompt as exit 0. An
-                # explicit update --apply is the operator's confirmation, so feed
-                # the affirmative response instead of reporting a no-op as success.
+                # Older `sprite upgrade` treats a closed prompt as exit 0 while
+                # newer builds reject non-TTY prompts and ask for `--force`.
+                # Feed `y\n` first so up-to-date hosts do not re-download, and
+                # fall back to `--force` in `execute_updates` when required.
                 stdin_text="y\n",
             ),
             (".local/bin",),

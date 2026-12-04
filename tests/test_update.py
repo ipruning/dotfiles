@@ -411,6 +411,86 @@ def test_update_confirms_sprite_in_noninteractive_apply(
     assert result_path.read_text() == "upgraded"
 
 
+@pytest.mark.parametrize("capture_output", [False, True])
+def test_update_retries_sprite_with_force_on_noninteractive_tty_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capture_output: bool,
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    log_path = tmp_path / "sprite.log"
+    sprite = home / ".local/bin/sprite"
+    sprite.parent.mkdir(parents=True)
+    sprite.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"sprite $*\" >> {shlex.quote(str(log_path))}\n"
+        'if [ "$2" = "--force" ]; then\n'
+        "  printf 'Successfully upgraded\\n'\n"
+        "  exit 0\n"
+        "fi\n"
+        "printf 'Error: cannot confirm upgrading to 2026-12-02: stdin is not a terminal; re-run with --force\\n' >&2\n"
+        "exit 1\n"
+    )
+    sprite.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    report = execute_updates(
+        home,
+        executable_finder=lambda tool: str(sprite) if tool == "sprite" else None,
+        capture_output=capture_output,
+        progress_interval_seconds=1,
+    )
+
+    sprite_result = next(
+        result for result in report.results if result.step.name == "sprite.version"
+    )
+    assert sprite_result.status is Status.SUCCEEDED
+    assert sprite_result.step.command[-2:] == ("upgrade", "--force")
+    assert sprite_result.step.stdin_text is None
+    assert log_path.read_text().splitlines() == [
+        "sprite upgrade",
+        "sprite upgrade --force",
+    ]
+
+
+def test_update_does_not_retry_sprite_with_force_on_other_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    log_path = tmp_path / "sprite.log"
+    sprite = home / ".local/bin/sprite"
+    sprite.parent.mkdir(parents=True)
+    sprite.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"sprite $*\" >> {shlex.quote(str(log_path))}\n"
+        "printf 'Error: network unreachable\\n' >&2\n"
+        "exit 1\n"
+    )
+    sprite.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    report = execute_updates(
+        home,
+        executable_finder=lambda tool: str(sprite) if tool == "sprite" else None,
+        capture_output=True,
+        progress_interval_seconds=1,
+    )
+
+    sprite_result = next(
+        result for result in report.results if result.step.name == "sprite.version"
+    )
+    assert sprite_result.status is Status.FAILED
+    assert sprite_result.step.command[-1] == "upgrade"
+    assert log_path.read_text().splitlines() == ["sprite upgrade"]
+
+
 def test_update_disables_homebrew_automatic_cleanup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

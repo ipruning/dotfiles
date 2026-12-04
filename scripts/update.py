@@ -252,11 +252,22 @@ def _update_steps(home: Path) -> tuple[UpdateStep, ...]:
     )
 
 
+def _sprite_requires_force(completed: subprocess.CompletedProcess[str]) -> bool:
+    output = f"{completed.stdout or ''}\n{completed.stderr or ''}".lower()
+    return (
+        completed.returncode != 0
+        and "stdin is not a terminal" in output
+        and "--force" in output
+    )
+
+
 def plan_updates(
     home: Path,
     *,
     executable_finder: ExecutableFinder = shutil.which,
     repo_root: Path | None = None,
+    only_steps: frozenset[str] | None = None,
+    skip_steps: frozenset[str] = frozenset(),
 ) -> UpdateReport:
     """Return the exact available update plan without running commands."""
     results = []
@@ -265,6 +276,10 @@ def plan_updates(
         updater.step.name: updater.roots for updater in native_updaters(home)
     }
     for declared in _update_steps(home):
+        if only_steps is not None and declared.name not in only_steps:
+            continue
+        if declared.name in skip_steps:
+            continue
         step = replace(declared, cwd=home)
         if step.name == "mise.self" and configured_mise_path(home) is not None:
             results.append(
@@ -357,10 +372,18 @@ def execute_updates(
     on_start: StepCallback | None = None,
     progress_interval_seconds: float = PROGRESS_INTERVAL_SECONDS,
     repo_root: Path | None = None,
+    only_steps: frozenset[str] | None = None,
+    skip_steps: frozenset[str] = frozenset(),
 ) -> UpdateReport:
     """Run every available updater and retain independent failure results."""
     require_mutation_allowed(home)
-    plan = plan_updates(home, executable_finder=executable_finder, repo_root=repo_root)
+    plan = plan_updates(
+        home,
+        executable_finder=executable_finder,
+        repo_root=repo_root,
+        only_steps=only_steps,
+        skip_steps=skip_steps,
+    )
     if not plan.ok:
         return UpdateReport(
             True,
@@ -381,38 +404,56 @@ def execute_updates(
         if planned.status is not Status.PLANNED:
             results.append(planned)
             continue
+        active_step = planned.step
         if on_start:
-            on_start(planned.step)
+            on_start(active_step)
         started_at = time.monotonic()
         try:
             environment = None
-            if planned.step.path_prepend:
+            if active_step.path_prepend:
                 environment = (
                     mise_github_environment(home)
-                    if planned.step.name == "mise.installed-tools"
+                    if active_step.name == "mise.installed-tools"
                     else canonical_mise_environment(home)
                 )
-            elif planned.step.environment:
+            elif active_step.environment:
                 environment = os.environ.copy()
             if environment is not None:
-                environment.update(planned.step.environment)
+                environment.update(active_step.environment)
             completed = run_with_progress(
-                planned.step,
+                active_step,
                 env=environment,
                 progress_interval_seconds=progress_interval_seconds,
                 inherit_output=not capture_output,
                 announce_start=on_start is None,
             )
+            if active_step.name == "sprite.version" and _sprite_requires_force(
+                completed
+            ):
+                active_step = replace(
+                    active_step,
+                    command=(*active_step.command, "--force"),
+                    stdin_text=None,
+                )
+                if on_start:
+                    on_start(active_step)
+                completed = run_with_progress(
+                    active_step,
+                    env=environment,
+                    progress_interval_seconds=progress_interval_seconds,
+                    inherit_output=not capture_output,
+                    announce_start=on_start is None,
+                )
         except subprocess.TimeoutExpired as error:
             reason = _failure_reason(
-                planned.step,
-                f"timed out after {planned.step.timeout_seconds}s",
+                active_step,
+                f"timed out after {active_step.timeout_seconds}s",
             )
             if capture_output:
-                _emit_failure(planned.step, reason)
+                _emit_failure(active_step, reason)
             results.append(
                 UpdateResult(
-                    step=planned.step,
+                    step=active_step,
                     status=Status.FAILED,
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     reason=reason,
@@ -422,12 +463,12 @@ def execute_updates(
             )
             continue
         except OSError as error:
-            reason = _failure_reason(planned.step, str(error))
+            reason = _failure_reason(active_step, str(error))
             if capture_output:
-                _emit_failure(planned.step, reason)
+                _emit_failure(active_step, reason)
             results.append(
                 UpdateResult(
-                    step=planned.step,
+                    step=active_step,
                     status=Status.FAILED,
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     reason=reason,
@@ -435,17 +476,17 @@ def execute_updates(
             )
             continue
         failure_reason = _failure_reason(
-            planned.step,
+            active_step,
             f"command exited {completed.returncode}",
         )
         if capture_output and completed.returncode != 0:
             _emit_failure(
-                planned.step,
+                active_step,
                 failure_reason,
             )
         results.append(
             UpdateResult(
-                step=planned.step,
+                step=active_step,
                 status=(
                     Status.SUCCEEDED if completed.returncode == 0 else Status.FAILED
                 ),
@@ -550,7 +591,7 @@ def _display_command(step: UpdateStep) -> str:
     return command
 
 
-def _render(report: UpdateReport, *, apply_allowed: bool = True) -> None:
+def render_steps(report: UpdateReport) -> None:
     def duration(result: UpdateResult) -> str:
         return (
             f" ({result.duration_ms / 1000:.1f}s)"
@@ -575,6 +616,10 @@ def _render(report: UpdateReport, *, apply_allowed: bool = True) -> None:
                 if output:
                     print(output.rstrip(), file=sys.stderr)
             print(f"Retry: {_display_command(result.step)}", file=sys.stderr)
+
+
+def _render(report: UpdateReport, *, apply_allowed: bool = True) -> None:
+    render_steps(report)
     summary = _summary(report)
     rendered = ", ".join(f"{count} {status}" for status, count in summary.items())
     print(f"Summary: {rendered or 'no steps'}")
@@ -606,11 +651,16 @@ def _render(report: UpdateReport, *, apply_allowed: bool = True) -> None:
         print(f"  {command}")
 
 
-def _announce_step(step: UpdateStep) -> None:
+def announce_step(step: UpdateStep) -> None:
     print(f"RUN {step.name}: {_display_command(step)}", flush=True)
 
 
-def main(argv: list[str] | None = None) -> int:
+def run_cli(
+    argv: list[str] | None = None,
+    *,
+    only_steps: frozenset[str] | None = None,
+    skip_steps: frozenset[str] = frozenset(),
+) -> int:
     parser = argparse.ArgumentParser(
         description="Update installed tools with explicit preview and apply modes.",
     )
@@ -633,10 +683,12 @@ def main(argv: list[str] | None = None) -> int:
             execute_updates(
                 home,
                 capture_output=args.as_json,
-                on_start=None if args.as_json else _announce_step,
+                on_start=None if args.as_json else announce_step,
+                only_steps=only_steps,
+                skip_steps=skip_steps,
             )
             if args.apply
-            else plan_updates(home)
+            else plan_updates(home, only_steps=only_steps, skip_steps=skip_steps)
         )
         safety_failed = any(
             result.step.name == "mise.installed-tools"
@@ -685,6 +737,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         _render(report, apply_allowed=apply_allowed)
     return 0 if report.ok else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    return run_cli(argv)
 
 
 if __name__ == "__main__":

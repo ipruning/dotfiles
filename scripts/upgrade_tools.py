@@ -167,7 +167,7 @@ def execute_upgrade_tools(repo_root: Path, home: Path) -> UpdateReport:
     return UpdateReport(True, tuple(results))
 
 
-def main(argv: list[str] | None = None) -> int:
+def run_cli(argv: list[str] | None = None) -> tuple[int, UpdateReport | None]:
     from .render import emit_error
 
     parser = argparse.ArgumentParser(
@@ -202,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
             apply=args.apply,
             code=error.code,
         )
-        return 1
+        return 1, None
     document = update_document(report, apply_allowed=allowed)
     document["operation"] = "upgrade-tools"
     document["notes"] = [
@@ -235,7 +235,11 @@ def main(argv: list[str] | None = None) -> int:
         print(document["notes"][0])
         for command in document["next"]:
             print(command)
-    return 0 if report.ok else 1
+    return (0 if report.ok else 1), report
+
+
+def main(argv: list[str] | None = None) -> int:
+    return run_cli(argv)[0]
 
 
 if __name__ == "__main__":

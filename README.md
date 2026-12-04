@@ -22,7 +22,7 @@ Operator/Executor handoff. This README describes how to operate the tasks.
 | Regenerate `generated/` | `mise run generate` | `mise run generate -- --apply` |
 | Diagnose failures | `mise run doctor` | read-only |
 
-`upgrade-all -- --apply` advances the shared mise and Yazi baselines, updates Homebrew formulae and casks plus the other host tools, then runs the full verification gate. Without `--apply`, it previews both update stages. It does not commit or push repository changes.
+`upgrade-all -- --apply` updates `mise` itself, advances the shared mise and Yazi baselines, updates Homebrew formulae and casks plus the other host tools, then runs the full verification gate (even if an independent host updater fails). Without `--apply`, it previews those stages. It does not commit or push repository changes.
 
 Every mutating task previews by default and writes only with `--apply`. Discover
 the [command index](commands/README.md) and services in [Services](#services);
