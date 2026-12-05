@@ -204,7 +204,7 @@ def test_update_previews_exact_plan_by_default_without_running_tools(
         ),
         ("amp", "planned", [str(tmp_path / "bin/amp"), "update"]),
     ]
-    assert document["summary"] == {"planned": 7, "skipped": 17}
+    assert document["summary"] == {"planned": 7, "skipped": 18}
     assert document["notes"] == [
         (
             "planned means the updater command is available; each updater "
@@ -572,7 +572,7 @@ def test_update_runs_available_tools_in_order_and_reports_skips(tmp_path: Path) 
     document = json.loads(completed.stdout)
     assert document["apply"] is True
     assert document["ok"] is True
-    assert document["summary"] == {"skipped": 17, "succeeded": 7}
+    assert document["summary"] == {"skipped": 18, "succeeded": 7}
     assert [
         (step["name"], step["status"], step["exit_code"])
         for step in document["steps"]
@@ -651,7 +651,7 @@ def test_update_human_output_announces_commands_before_summary(tmp_path: Path) -
     assert completed.stdout.splitlines()[0].endswith(" && brew update")
     assert "SUCCEEDED brew.metadata" in completed.stdout
     assert ("Next:\n  mise run check\n") in completed.stdout
-    assert "Summary: 7 succeeded, 17 skipped" in completed.stdout
+    assert "Summary: 7 succeeded, 18 skipped" in completed.stdout
 
 
 @pytest.mark.parametrize("capture_output", [False, True])
@@ -1468,3 +1468,49 @@ def test_update_cli_skips_package_owned_herdr_self_update(
     assert step["status"] == "skipped"
     assert "package-manager owned" in step["reason"]
     assert not log.exists()
+
+
+def test_update_skips_bun_global_when_global_manifest_is_absent(
+    tmp_path: Path,
+) -> None:
+    report = plan_updates(
+        tmp_path / "home",
+        executable_finder=lambda tool: "/tools/bun" if tool == "bun" else None,
+    )
+
+    bun = next(result for result in report.results if result.step.name == "bun.global")
+
+    assert bun.status is Status.SKIPPED
+    assert bun.reason == "no global Bun packages are installed"
+
+
+def test_update_plans_and_runs_bun_global_when_manifest_exists(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    home = tmp_path / "home"
+    manifest = home / ".bun/install/global/package.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"dependencies": {"example": "^1.0.0"}}\n')
+    log_path = tmp_path / "bun.log"
+    _fake_tool(bin_dir, "bun", log_path)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    planned = plan_updates(home, only_steps=frozenset({"bun.global"}))
+    assert [(r.step.name, r.status, r.step.command) for r in planned.results] == [
+        ("bun.global", Status.PLANNED, ("bun", "update", "-g")),
+    ]
+    assert not log_path.exists()
+
+    applied = execute_updates(
+        home,
+        capture_output=True,
+        only_steps=frozenset({"bun.global"}),
+    )
+    assert applied.ok is True
+    assert [(r.step.name, r.status, r.exit_code) for r in applied.results] == [
+        ("bun.global", Status.SUCCEEDED, 0),
+    ]
+    assert log_path.read_text().splitlines() == ["bun update -g"]

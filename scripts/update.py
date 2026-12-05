@@ -246,6 +246,7 @@ def _update_steps(home: Path) -> tuple[UpdateStep, ...]:
             ("gh", "extension", "upgrade", "--all"),
             300,
         ),
+        UpdateStep("bun.global", "bun", ("bun", "update", "-g"), 300),
         UpdateStep("tldr.pages", "tldr", ("tldr", "--update"), 300),
         UpdateStep("yazi.packages", "ya", ("ya", "pkg", "install", "--discard"), 300),
         *(updater.step for updater in native_updaters(home)),
@@ -317,6 +318,19 @@ def plan_updates(
             if step.tool == "mise"
             else executable_finder(step.tool) is not None
         )
+        if (
+            available
+            and step.name == "bun.global"
+            and not (home / ".bun/install/global/package.json").is_file()
+        ):
+            results.append(
+                UpdateResult(
+                    step=step,
+                    status=Status.SKIPPED,
+                    reason="no global Bun packages are installed",
+                ),
+            )
+            continue
         if available and step.name == "mise.installed-tools":
             assert mise_executable is not None
             try:
