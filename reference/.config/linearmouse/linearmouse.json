@@ -14,7 +14,7 @@
       "pointer" : {
         "acceleration" : 2,
         "disableAcceleration" : true,
-        "hardwareDPI" : 1600
+        "hardwareDPI" : 2000
       }
     },
     {
