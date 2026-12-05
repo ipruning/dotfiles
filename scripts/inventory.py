@@ -189,7 +189,7 @@ def _emit_failure(spec: InventorySpec, reason: str, stderr: str = "") -> None:
     print(f"[{spec.name}] FAIL {reason}", file=sys.stderr)
 
 
-def _collect(spec: InventorySpec) -> tuple[str, int | None]:
+def _collect(spec: InventorySpec, home: Path) -> tuple[str, int | None]:
     """Return snapshot content for one planned spec, raising on failure."""
     if spec.scan_dir is not None:
         try:
@@ -201,6 +201,7 @@ def _collect(spec: InventorySpec) -> tuple[str, int | None]:
     completed = run_process_group(
         spec.command,
         capture_output=True,
+        cwd=home,
         timeout_seconds=spec.timeout_seconds,
     )
     if completed.returncode != 0:
@@ -234,7 +235,7 @@ def execute_inventory(
         started_at = time.monotonic()
         exit_code: int | None = None
         try:
-            content, exit_code = _collect(planned.spec)
+            content, exit_code = _collect(planned.spec, home)
             if not content and not planned.spec.allow_empty:
                 raise SnapshotParseError(
                     "collector produced empty output; kept existing snapshot"

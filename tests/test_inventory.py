@@ -556,3 +556,37 @@ def test_inventory_help_and_invalid_options_never_collect(tmp_path: Path) -> Non
     assert invalid_result.returncode == 2
     assert "unrecognized arguments: --unknown" in invalid_result.stderr
     assert not invalid_log.exists()
+
+
+def test_inventory_runs_external_collectors_in_home_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded_cwds: dict[str, Path | None] = {}
+
+    def record_run(
+        command: tuple[str, ...],
+        *,
+        cwd: Path | None = None,
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        recorded_cwds[command[0]] = cwd
+        stdout = BREWFILE if command[0] == "brew" else GH_EXTENSIONS
+        return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr("scripts.inventory.run_process_group", record_run)
+    applications_root = tmp_path / "Applications"
+    _make_applications(applications_root, apps=("Ghostty",), setapp=None)
+    home = tmp_path / "home"
+    home.mkdir()
+    plan = plan_inventory(
+        tmp_path / "dotfiles",
+        "TestHost",
+        applications_root=applications_root,
+        executable_finder=lambda tool: f"/fake/{tool}",
+    )
+
+    report = execute_inventory(plan, home)
+
+    assert report.ok
+    assert recorded_cwds == {"brew": home, "gh": home}
