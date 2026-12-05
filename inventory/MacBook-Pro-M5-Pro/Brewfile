@@ -98,6 +98,8 @@ brew "nmap"
 brew "nushell"
 # Development kit for the Java programming language
 brew "openjdk@21"
+# Cryptography and SSL/TLS Toolkit
+brew "openssl@3"
 # Package compiler and linker metadata toolkit
 brew "pkgconf"
 # Object-relational database system
@@ -202,6 +204,7 @@ cask "android-commandlinetools"
 cask "android-platform-tools"
 # Display management tool
 cask "betterdisplay"
+# Monospaced coding font with CJK glyphs and Nerd Fonts icons
 cask "font-maple-mono-nf-cn"
 # Terminal emulator that uses platform-native UI and GPU acceleration
 cask "ghostty"
