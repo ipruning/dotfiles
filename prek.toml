@@ -2,6 +2,14 @@
 repo = "local"
 
 [[repos.hooks]]
+id = "gitleaks-staged"
+name = "Gitleaks staged secrets"
+entry = "gitleaks git --staged --no-banner --redact --verbose"
+language = "system"
+stages = ["pre-commit"]
+pass_filenames = false
+
+[[repos.hooks]]
 id = "ruff-check"
 name = "Ruff lint"
 entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked ruff check --force-exclude"
