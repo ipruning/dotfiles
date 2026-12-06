@@ -107,6 +107,10 @@ home = [".vimrc"]
 [apps.visual-studio-code]
 home = ["Library/Application Support/Code/User/settings.json"]
 
+[apps.workspace-mise]
+linux_lite = true
+home = ["Developer/ipruning/mise.toml", "Developer/jihuanshe/mise.toml"]
+
 [apps.yazi]
 xdg = [
     "yazi/init.lua",

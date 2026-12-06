@@ -69,6 +69,7 @@ def test_manifest_loads_all_apps_and_linux_lite(tmp_path: Path) -> None:
         "tv",
         "vim",
         "visual-studio-code",
+        "workspace-mise",
         "yazi",
         "zsh",
     }
@@ -84,6 +85,7 @@ def test_manifest_loads_all_apps_and_linux_lite(tmp_path: Path) -> None:
         "herdr",
         "mise",
         "rex",
+        "workspace-mise",
     }
 
     # Reject dot paths (Path('.').parts == ()) in both home and xdg.
