@@ -55,8 +55,9 @@ case $- in
                 found=0
                 while IFS= read -r line; do
                   case "$line" in
-                    *"$host"*) found=1 ;;
-                    *"user:"*)
+                    "$host"|"$host"[[:space:]]*) found=1 ;;
+                    ""|\#*) ;;
+                    [[:space:]]*user:*)
                       if [ "$found" -eq 1 ]; then
                         u="${line#*user:}"
                         u="${u#"${u%%[![:space:]]*}"}"
@@ -64,6 +65,8 @@ case $- in
                         break
                       fi
                       ;;
+                    [[:space:]]*) ;;
+                    *) found=0 ;;
                   esac
                 done < "$hosts_file"
               fi

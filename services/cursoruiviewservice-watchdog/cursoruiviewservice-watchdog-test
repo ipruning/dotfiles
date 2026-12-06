@@ -473,6 +473,23 @@ class WatchdogTest(unittest.TestCase):
         refreshed = json.loads(self.state_file.read_text())
         self.assertNotEqual(refreshed["last_check_at"], "2020-01-01T00:00:00Z")
 
+        # Naive ISO timestamps must also refresh cleanly instead of raising TypeError.
+        naive = json.loads(self.state_file.read_text())
+        naive["last_check_at"] = "2026-12-01T12:00:00"
+        self.state_file.write_text(json.dumps(naive))
+        quiet_naive = self.run_cli(
+            "run",
+            "--apply",
+            extra_env={
+                "CURSORUIVIEW_WATCHDOG_QUIET_HEALTHY": "1",
+                "CURSORUIVIEW_WATCHDOG_HEARTBEAT_SECONDS": "3600",
+            },
+        )
+        self.assertEqual(quiet_naive, {})
+        self.assertTrue(
+            json.loads(self.state_file.read_text())["last_check_at"].endswith("Z")
+        )
+
         self.write("footprint", 400 * MIB)
         self.touch("hang-osascript")
         timed_out = self.run_cli(

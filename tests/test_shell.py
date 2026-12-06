@@ -63,6 +63,17 @@ def test_zsh_startup_and_lazy_compinit_in_real_pty(tmp_path: Path) -> None:
     if not shutil.which("zsh"):
         pytest.skip("zsh not installed")
 
+    # Build an isolated DOTFILES_ROOT with a deterministic compdef caller and a
+    # private file so the test works in clean CI checkouts without generated/.
+    fake_root = tmp_path / "dotfiles"
+    shutil.copytree(REPO_ROOT / "shell", fake_root / "shell")
+    (fake_root / "shell/zsh/env.private.zsh").write_text(
+        'export DOTFILES_TEST_SECRET="TOP_SECRET_VALUE_999"\n'
+        "_demo_comp() { :; }\n"
+        "compdef _demo_comp demo-cmd\n"
+    )
+    trace_file = tmp_path / "trace.log"
+
     home = tmp_path / "home"
     home.mkdir()
     (home / ".zshenv").symlink_to(REPO_ROOT / "reference/.zshenv")
@@ -71,15 +82,15 @@ def test_zsh_startup_and_lazy_compinit_in_real_pty(tmp_path: Path) -> None:
     env = {
         "HOME": str(home),
         "ZDOTDIR": str(home),
-        "DOTFILES_ROOT": str(REPO_ROOT),
+        "DOTFILES_ROOT": str(fake_root),
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "TERM": "xterm-256color",
     }
 
-    # Non-interactive command via zsh -i -c exits cleanly without running zle-line-init.
+    # Non-interactive zsh -i -c with ZSH_TRACE_STARTUP=1 must NOT leak env.private.zsh secrets.
     r = subprocess.run(
-        ["zsh", "-i", "-c", "print -r -- READY"],
-        env=env,
+        ["zsh", "-i", "-c", "print -r -- READY=$DOTFILES_TEST_SECRET"],
+        env={**env, "ZSH_TRACE_STARTUP": "1", "ZSH_TRACE_FILE": str(trace_file)},
         cwd=REPO_ROOT,
         check=False,
         capture_output=True,
@@ -87,18 +98,18 @@ def test_zsh_startup_and_lazy_compinit_in_real_pty(tmp_path: Path) -> None:
         timeout=10,
     )
     assert r.returncode == 0, r.stderr
-    assert "READY" in r.stdout
+    assert "READY=TOP_SECRET_VALUE_999" in r.stdout
+    assert "TOP_SECRET_VALUE_999" not in trace_file.read_text(errors="replace")
 
     # Interactive PTY triggers zle-line-init -> lazy compinit runs, removes stub,
-    # and replays queued compdef calls (e.g. `compdef _tv tv`) with exact args.
+    # and replays queued `compdef _demo_comp demo-cmd` with exact argument boundaries!
     out = _run_pty_zsh(
         {**env, "PWD": str(REPO_ROOT)},
-        'print -r -- "STUB=$+functions[_dotfiles_init_compinit] Q=$+_dotfiles_compdef_queue COMP_TV=${_comps[tv]:-NONE} W=$(bindkey ^W)"',
+        'print -r -- "STUB=$+functions[_dotfiles_init_compinit] Q=$+_dotfiles_compdef_queue COMP=${_comps[demo-cmd]:-NONE} W=$(bindkey ^W)"',
     )
     assert "STUB=0 Q=0" in out, out
+    assert "COMP=_demo_comp" in out, out
     assert "backward-kill-word" in out, out
-    if (REPO_ROOT / "generated/functions/_tv.zsh").is_file():
-        assert "COMP_TV=_tv" in out, out
 
 
 def test_zsh_atuin_uuidv7_and_prompt_env_cache(tmp_path: Path) -> None:
@@ -111,8 +122,9 @@ def test_zsh_atuin_uuidv7_and_prompt_env_cache(tmp_path: Path) -> None:
     (jhs_dir / ".git").mkdir(parents=True)
     (personal_dir / ".git").mkdir(parents=True)
     (home / ".config/gh").mkdir(parents=True)
+    # Place enterprise.github.com BEFORE github.com to verify exact top-level host matching.
     (home / ".config/gh/hosts.yml").write_text(
-        "github.com:\n    user: ipruning\nghe.example.com:\n    user: corp-user\n"
+        "enterprise.github.com:\n    user: ent-user\ngithub.com:\n    user: ipruning\nghe.example.com:\n    user: corp-user\n"
     )
     (home / ".modal.toml").write_text(
         '[inactive]\nactive = false\n\n[cacopa]\nactive = true\nenvironment = "dev"\n',
@@ -237,7 +249,9 @@ def test_bash_init_non_interactive_path_and_interactive_startup(tmp_path: Path) 
     (per_repo / ".git").mkdir(parents=True)
     (jhs_repo / ".git").mkdir(parents=True)
     (home / ".config/gh").mkdir(parents=True)
-    (home / ".config/gh/hosts.yml").write_text("github.com:\n    user: ipruning\n")
+    (home / ".config/gh/hosts.yml").write_text(
+        "enterprise.github.com:\n    user: ent-user\ngithub.com:\n    user: ipruning\n"
+    )
     (home / ".sticky_note").write_text("bash-note\n")
     r2 = subprocess.run(
         [

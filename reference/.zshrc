@@ -84,10 +84,20 @@ ZSH_SHELL_DIR="$DOTFILES_ROOT/shell/zsh"
     "$ZSH_SHELL_DIR/completions.zsh"  # after env.zsh so fzf-tab plugin is loaded first
   )
   for file in "${config_files[@]}"; do
-    [[ -e "$file" ]] && builtin source "$file"
+    if [[ -e "$file" ]]; then
+      if [[ "$file" == *.private.zsh && -o xtrace ]]; then
+        setopt no_xtrace
+        builtin source "$file"
+        setopt xtrace
+      else
+        builtin source "$file"
+      fi
+    fi
   done
 }
 
 unset GENERATED_COMPLETIONS_DIR ZSH_SHELL_DIR config_files file
+
+[[ -n $ZSH_TRACE_STARTUP ]] && setopt no_xtrace
 
 :

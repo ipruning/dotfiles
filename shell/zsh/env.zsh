@@ -52,9 +52,11 @@ if command -v starship >/dev/null 2>&1 && [[ -f "$GENERATED_FUNCTIONS_DIR/_stars
             line=""
             u=""
             while IFS= read -r line; do
-              if [[ "$line" == *"$host"* ]]; then
+              if [[ "$line" == "$host" || "$line" == "${host}"[[:space:]]* ]]; then
                 found=1
-              elif (( found )) && [[ "$line" == *"user:"* ]]; then
+              elif [[ "$line" != [[:space:]]* && -n "$line" && "$line" != \#* ]]; then
+                found=0
+              elif (( found )) && [[ "$line" == [[:space:]]*user:* ]]; then
                 u="${line#*user:}"
                 u="${u#"${u%%[![:space:]]*}"}"
                 u="${u%"${u##*[![:space:]]}"}"

@@ -616,6 +616,8 @@ def run_mode(apply: bool, output_json: bool) -> int:
                 last_dt = dt.datetime.fromisoformat(last_raw.replace("Z", "+00:00"))
             except ValueError:
                 return True
+            if last_dt.tzinfo is None:
+                return True
             return (
                 dt.datetime.now(dt.timezone.utc) - last_dt
             ).total_seconds() >= heartbeat_seconds
