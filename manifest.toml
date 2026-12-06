@@ -12,7 +12,10 @@ xdg = ["amp/plugins/rex-resume.ts"]
 
 [apps.antigravity]
 linux_lite = true
-home = [".gemini/antigravity-cli/statusline.py"]
+home = [
+    ".gemini/antigravity-cli/statusline.py",
+    ".gemini/antigravity-cli/title.py",
+]
 
 [apps.atuin]
 linux_lite = true

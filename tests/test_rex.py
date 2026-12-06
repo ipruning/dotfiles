@@ -17,6 +17,7 @@ LUA_BIN = shutil.which("luajit") or shutil.which("lua")
 WRAP_PATH = REPO_ROOT / "reference/.config/rex/osc7501-wrap.py"
 REPORT_PATH = REPO_ROOT / "reference/.config/rex/osc7577-report.py"
 STATUSLINE_PATH = REPO_ROOT / "reference/.gemini/antigravity-cli/statusline.py"
+TITLE_PATH = REPO_ROOT / "reference/.gemini/antigravity-cli/title.py"
 AMP_PLUGIN_PATH = REPO_ROOT / "reference/.config/amp/plugins/rex-resume.ts"
 ACTIONS_PATH = REPO_ROOT / "reference/.config/rex/actions.lua"
 RESUME_PATH = REPO_ROOT / "reference/.config/rex/resume.lua"
@@ -230,6 +231,42 @@ def test_statusline_xdg_cache_token_digest_and_failure_backoff(tmp_path: Path) -
     assert not stale_file.exists()
     assert fresh_file.exists()
     assert stale_link.is_symlink() and outside_target.exists()
+
+
+def test_antigravity_title_formats_and_falls_back(tmp_path: Path) -> None:
+    home = str(tmp_path)
+    env = {"HOME": home, "PATH": "/usr/bin:/bin"}
+
+    def run_title(raw: str) -> str:
+        proc = subprocess.run(
+            ["/usr/bin/python3", str(TITLE_PATH)],
+            input=raw,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout
+
+    assert (
+        run_title(json.dumps({"conversation_title": "Rex title demo", "cwd": home}))
+        == "Rex title demo\n"
+    )
+    assert (
+        run_title(json.dumps({"conversation_title": "line1\n  line2\t!"}))
+        == "line1 line2 !\n"
+    )
+    assert (
+        run_title(json.dumps({"conversation_title": "   ", "cwd": f"{home}/repo/"}))
+        == "agy@repo\n"
+    )
+    assert (
+        run_title(json.dumps({"workspace": {"current_dir": f"{home}/"}})) == "agy@~\n"
+    )
+    assert run_title(json.dumps({"cwd": "/"})) == "agy@/\n"
+    assert run_title(json.dumps({})) == "agy\n"
+    assert run_title("{invalid") == ""
 
 
 def test_amp_plugin_caches_success_and_backs_off_failures(tmp_path: Path) -> None:
