@@ -97,17 +97,24 @@ def main() -> int:
     start = time.monotonic()
     _emit("working", app, display, title=title)
 
-    proc = subprocess.Popen(cmd)
+    try:
+        proc = subprocess.Popen(cmd)
+    except OSError as exc:
+        _emit("error", app, f"{display} failed to start ({exc.strerror or exc})", title=title)
+        print(f"rxs: {cmd[0]}: {exc.strerror or exc}", file=sys.stderr)
+        return 126 if isinstance(exc, PermissionError) else 127
 
-    def _forward(signum: int, _frame: object) -> None:
+    def _forward_term(signum: int, _frame: object) -> None:
         if proc.poll() is None:
             try:
                 proc.send_signal(signum)
             except OSError:
                 pass
 
-    prev_int = signal.signal(signal.SIGINT, _forward)
-    prev_term = signal.signal(signal.SIGTERM, _forward)
+    # Interactive Ctrl-C sends SIGINT to the whole foreground process group;
+    # ignoring SIGINT in the wrapper avoids double-signaling the child.
+    prev_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    prev_term = signal.signal(signal.SIGTERM, _forward_term)
     try:
         rc = proc.wait()
     finally:

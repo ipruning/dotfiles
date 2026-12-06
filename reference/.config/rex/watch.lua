@@ -80,6 +80,7 @@ local HOSTNAME = detect_hostname()
 local BRRR_BIN = NOTIFY_ENABLED and find_brrr_bin() or nil
 
 local session_labels = {}
+local block_session = {}
 local known_block_labels = {}
 local auto_labels = {}
 local block_cwd = {}
@@ -135,7 +136,8 @@ local function is_default_or_auto_label(block_id, current)
   return false
 end
 
-local function maybe_update_label(session_id, block_id)
+local function maybe_update_label(session_id, block_id, known_label)
+  block_session[block_id] = session_id
   local dir = short_dir_name(block_cwd[block_id])
   if not dir then
     return
@@ -143,12 +145,19 @@ local function maybe_update_label(session_id, block_id)
   local app = block_app[block_id]
   local desired = (app and LABELED_APPS[app]) and (app .. "@" .. dir) or dir
 
-  -- Read the live label so manual user renames are never overwritten.
-  local desc = rex.session.describe_block{
-    session_id = session_id,
-    block_id = block_id,
-  }
-  local current = desc and desc.block and desc.block.label or known_block_labels[block_id]
+  if known_label == nil and auto_labels[block_id] == desired then
+    return
+  end
+
+  local current = known_label
+  if current == nil then
+    -- Read the live label only before an actual change so manual renames stay intact.
+    local desc = rex.session.describe_block{
+      session_id = session_id,
+      block_id = block_id,
+    }
+    current = desc and desc.block and desc.block.label or known_block_labels[block_id]
+  end
   known_block_labels[block_id] = current
 
   if not is_default_or_auto_label(block_id, current) then
@@ -255,7 +264,7 @@ local function seed_existing_state()
                   block_app[blk.block_id] = proc.foreground.name
                 end
               end
-              maybe_update_label(s.session_id, blk.block_id)
+              maybe_update_label(s.session_id, blk.block_id, blk.label)
             end
           end
         end
@@ -276,18 +285,9 @@ rex.on("session_label_changed", function(ctx, ev)
   end
 end)
 
-rex.on("session_destroyed", function(_, ev)
-  if ev.session_id then
-    session_labels[ev.session_id] = nil
-  end
-end)
-
-rex.on("block_closed", function(_, ev)
-  local bid = ev.block_id
-  if not bid then
-    return
-  end
+local function clear_block_state(bid)
   cancel_blocked_timer(bid)
+  block_session[bid] = nil
   known_block_labels[bid] = nil
   auto_labels[bid] = nil
   block_cwd[bid] = nil
@@ -295,6 +295,29 @@ rex.on("block_closed", function(_, ev)
   working_since[bid] = nil
   last_state[bid] = nil
   notified_blocked[bid] = nil
+end
+
+rex.on("session_destroyed", function(_, ev)
+  local sid = ev.session_id
+  if not sid then
+    return
+  end
+  session_labels[sid] = nil
+  local stale = {}
+  for bid, owner_sid in pairs(block_session) do
+    if owner_sid == sid then
+      stale[#stale + 1] = bid
+    end
+  end
+  for _, bid in ipairs(stale) do
+    clear_block_state(bid)
+  end
+end)
+
+rex.on("block_closed", function(_, ev)
+  if ev.block_id then
+    clear_block_state(ev.block_id)
+  end
 end)
 
 rex.on("terminal.pwd_changed", function(ctx, ev)
@@ -336,6 +359,7 @@ if BRRR_BIN then
     end
     local bid = ctx.block_id
     local sid = ctx.session_id
+    block_session[bid] = sid
     local rec = ev.record
     local state = rec.state
     local prev = last_state[bid]
@@ -387,7 +411,7 @@ if BRRR_BIN then
         "耗时 " .. format_duration_zh(elapsed) .. "，可以回 Rex 验收结果。",
         thread_id
       )
-    elseif state == "error" and (elapsed >= MIN_ERROR_SECONDS or prev == "working") then
+    elseif state == "error" and elapsed >= MIN_ERROR_SECONDS then
       local s_label, subtitle, thread_id = build_context_labels(sid, bid, rec)
       local duration_note = elapsed > 0 and ("运行 " .. format_duration_zh(elapsed) .. "后失败，") or ""
       send_brrr(

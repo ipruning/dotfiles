@@ -410,28 +410,34 @@ local AGENT_CHOICES = {
   { id = "shell", title = "Shell", subtitle = "Plain shell in current directory", icon = "terminal" },
 }
 
-local function pick_workspace_preset(title)
-  local preset_items = {}
+local function index_choices(list)
+  local items = {}
   local by_id = {}
-  for _, p in ipairs(WORKSPACE_PRESETS) do
-    by_id[p.id] = p
-    preset_items[#preset_items + 1] = {
-      id = p.id,
-      title = p.title,
-      subtitle = p.subtitle,
-      icon = p.icon,
+  for _, entry in ipairs(list) do
+    by_id[entry.id] = entry
+    items[#items + 1] = {
+      id = entry.id,
+      title = entry.title,
+      subtitle = entry.subtitle,
+      icon = entry.icon,
     }
   end
+  return items, by_id
+end
 
+local WORKSPACE_PRESET_ITEMS, WORKSPACE_PRESETS_BY_ID = index_choices(WORKSPACE_PRESETS)
+local AGENT_CHOICE_ITEMS, AGENT_CHOICES_BY_ID = index_choices(AGENT_CHOICES)
+
+local function pick_workspace_preset(title)
   local choice = rex.ui.pick{
     title = "Layout for " .. title,
     placeholder = "Choose agent or layout…",
-    items = preset_items,
+    items = WORKSPACE_PRESET_ITEMS,
   }
   if choice == nil then
     return nil, nil
   end
-  return choice, by_id[choice]
+  return choice, WORKSPACE_PRESETS_BY_ID[choice]
 end
 
 local function open_workspace_window(ctx, dir, title, preset)
@@ -584,28 +590,16 @@ rex.action{
     end
     local cwd = resolve_block_info(ctx.block_id)
 
-    local items = {}
-    local by_id = {}
-    for _, a in ipairs(AGENT_CHOICES) do
-      by_id[a.id] = a
-      items[#items + 1] = {
-        id = a.id,
-        title = a.title,
-        subtitle = a.subtitle,
-        icon = a.icon,
-      }
-    end
-
     local choice = rex.ui.pick{
       title = "Split beside (" .. (cwd and (short_dir_name(cwd) or cwd) or "~") .. ")",
       placeholder = "Choose agent or tool…",
-      items = items,
+      items = AGENT_CHOICE_ITEMS,
     }
     if choice == nil then
       return
     end
 
-    local agent = by_id[choice]
+    local agent = AGENT_CHOICES_BY_ID[choice]
     local opts = {}
     if cwd then
       opts.cwd = cwd

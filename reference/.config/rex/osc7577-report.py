@@ -31,11 +31,11 @@ AMP_THREAD_RE = re.compile(
 PS_BIN = shutil.which("ps") or "/bin/ps"
 
 
-def _ps_meta(pid: int) -> Optional[Tuple[int, str, str]]:
-    """Return (ppid, tty, comm) for pid, or None."""
+def _ps_info(pid: int) -> Optional[Tuple[int, str, str]]:
+    """Return (ppid, tty, args) for pid in a single ps invocation, or None."""
     try:
         out = subprocess.check_output(
-            [PS_BIN, "-o", "ppid=,tty=,comm=", "-p", str(pid)],
+            [PS_BIN, "-o", "ppid=,tty=,args=", "-p", str(pid)],
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
@@ -51,17 +51,6 @@ def _ps_meta(pid: int) -> Optional[Tuple[int, str, str]]:
     except ValueError:
         return None
     return ppid, parts[1], parts[2].strip()
-
-
-def _ps_args(pid: int) -> str:
-    try:
-        return subprocess.check_output(
-            [PS_BIN, "-o", "args=", "-p", str(pid)],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-    except Exception:
-        return ""
 
 
 def _resolve_tty(tty: str) -> Optional[str]:
@@ -133,18 +122,15 @@ def _find_owner(agent: str, start_pid: int) -> Optional[Tuple[int, str]]:
         if pid <= 1 or pid in seen:
             break
         seen.add(pid)
-        meta = _ps_meta(pid)
-        if not meta:
+        info = _ps_info(pid)
+        if not info:
             break
-        ppid, tty, comm = meta
+        ppid, tty, raw_args = info
         tty_path = _resolve_tty(tty)
         if tty_path:
-            comm_base = os.path.basename(comm)
-            tokens = _split_args(_ps_args(pid))
+            tokens = _split_args(raw_args)
             argv0_base = os.path.basename(tokens[0]) if tokens else ""
-            if (comm_base == agent or argv0_base == agent) and _is_interactive_owner(
-                agent, tokens
-            ):
+            if argv0_base == agent and _is_interactive_owner(agent, tokens):
                 return pid, tty_path
         pid = ppid
     return None
