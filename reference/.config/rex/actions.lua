@@ -38,12 +38,12 @@ local function parse_pwd(raw)
   return nil
 end
 
-local function short_dir_name(dir)
+local function short_dir_name(dir, home)
   if type(dir) ~= "string" or dir == "" then
     return nil
   end
-  local home = os.getenv("HOME")
-  if home and dir == home then
+  local effective_home = home or os.getenv("HOME")
+  if effective_home and dir == effective_home then
     return "~"
   end
   local trimmed = dir:gsub("/+$", "")
@@ -73,7 +73,7 @@ local function resolve_block_info(block_id)
       cwd = parse_pwd(p.pwd)
     end
   end
-  return cwd or os.getenv("HOME") or "/", app
+  return cwd, app
 end
 
 local function format_pane_label(cwd, app)
@@ -139,23 +139,33 @@ if os.path.isdir(dev):
             else:
                 add(epath, entry, f"~/Developer/{group}/{entry}", "folder", group)
 
-print(json.dumps(items))
+print(json.dumps({"home": home, "items": items}))
 ]]
 
-local function list_projects()
-  local r, err = rex.exec({ "/usr/bin/python3", "-c", SCAN_PROJECTS_PY }, { timeout = 3 })
+local function list_projects(ctx)
+  local r, err
+  if rex.exec.session then
+    r, err = rex.exec.session({ "/usr/bin/python3", "-c", SCAN_PROJECTS_PY }, { timeout = 3 })
+  end
+  local is_remote = ctx ~= nil and ctx.server ~= nil
+  if not r and not is_remote then
+    r, err = rex.exec({ "/usr/bin/python3", "-c", SCAN_PROJECTS_PY }, { timeout = 3 })
+  end
   if not r or not r.ok then
-    return {}, err or "failed to list projects"
+    return {}, nil, err or "failed to list projects"
   end
-  local decoded, dec_err = rex.json.decode(r.stdout)
+  local decoded, dec_err = rex.json.decode(r.output or r.stdout or "")
   if type(decoded) ~= "table" then
-    return {}, dec_err or "invalid project list"
+    return {}, nil, dec_err or "invalid project list"
   end
-  return decoded, nil
+  if type(decoded.items) == "table" then
+    return decoded.items, decoded.home, nil
+  end
+  return decoded, nil, nil
 end
 
-local function expand_tilde(path)
-  local home = os.getenv("HOME")
+local function expand_tilde(path, session_home, is_remote)
+  local home = session_home or (not is_remote and os.getenv("HOME") or nil)
   if not home then
     return path
   end
@@ -195,8 +205,9 @@ rex.action{
   description = "Pick a repository or worktree and open an AI workspace tab",
   category = "Workspace",
   keywords = "project repo worktree agent agy claude codex amp pi",
-  run = function()
-    local projects = list_projects()
+  run = function(ctx)
+    local is_remote = ctx ~= nil and ctx.server ~= nil
+    local projects, session_home = list_projects(ctx)
     local picked = rex.ui.pick{
       title = "Open project",
       placeholder = "Filter repos or worktrees (or type a path)…",
@@ -207,8 +218,8 @@ rex.action{
       return
     end
 
-    local dir = type(picked) == "table" and expand_tilde(picked.text) or picked
-    local title = short_dir_name(dir) or "workspace"
+    local dir = type(picked) == "table" and expand_tilde(picked.text, session_home, is_remote) or picked
+    local title = short_dir_name(dir, session_home) or "workspace"
 
     local preset_items = {}
     local by_id = {}
@@ -262,6 +273,12 @@ rex.action{
     if err ~= nil then
       error(err, 0)
     end
+    if ctx and ctx.client_id and ctx.session_id and win and win.window_id then
+      pcall(rex.client.queue, "session.select", {
+        session_id = ctx.session_id,
+        window_id = win.window_id,
+      })
+    end
     return { window_id = win.window_id, dir = dir, preset = choice }
   end,
 }
@@ -291,7 +308,7 @@ rex.action{
     end
 
     local choice = rex.ui.pick{
-      title = "Split beside (" .. (short_dir_name(cwd) or cwd) .. ")",
+      title = "Split beside (" .. (cwd and (short_dir_name(cwd) or cwd) or "~") .. ")",
       placeholder = "Choose agent or tool…",
       items = items,
     }
@@ -300,7 +317,10 @@ rex.action{
     end
 
     local agent = by_id[choice]
-    local opts = { cwd = cwd }
+    local opts = {}
+    if cwd then
+      opts.cwd = cwd
+    end
     if agent.cmd then
       opts.initial_input = agent.cmd
     end

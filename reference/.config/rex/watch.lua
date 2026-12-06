@@ -28,9 +28,13 @@ local BLOCKED_KIND_ZH = {
   auth = "等待登录或鉴权",
 }
 
+local function is_truthy(v)
+  return v == true or v == 1 or v == "true" or v == "1"
+end
+
 local args = rex.args or {}
-local NOTIFY_ENABLED = args.notify == "true" or args.notify == "1"
-local NOTIFY_DONE = args.notify_done == "true" or args.notify_done == "1" or args.min_seconds ~= nil
+local NOTIFY_ENABLED = is_truthy(args.notify)
+local NOTIFY_DONE = is_truthy(args.notify_done) or args.min_seconds ~= nil
 local MIN_DONE_SECONDS = tonumber(args.min_seconds) or 300
 local MIN_ERROR_SECONDS = tonumber(args.min_error_seconds) or 5
 local BLOCKED_DEBOUNCE = tonumber(args.debounce) or 2
@@ -314,85 +318,87 @@ rex.on("terminal.process_changed", function(ctx, ev)
   end
 end)
 
-rex.on("terminal.program_status_removed", function(ctx, ev)
-  for _, id in ipairs(ev.ids or {}) do
-    if id == "" then
-      cancel_blocked_timer(ctx.block_id)
-      working_since[ctx.block_id] = nil
-      last_state[ctx.block_id] = nil
-      notified_blocked[ctx.block_id] = nil
+if BRRR_BIN then
+  rex.on("terminal.program_status_removed", function(ctx, ev)
+    for _, id in ipairs(ev.ids or {}) do
+      if id == "" then
+        cancel_blocked_timer(ctx.block_id)
+        working_since[ctx.block_id] = nil
+        last_state[ctx.block_id] = nil
+        notified_blocked[ctx.block_id] = nil
+      end
     end
-  end
-end)
+  end)
 
-rex.on("terminal.program_status_changed", function(ctx, ev)
-  if ev.id ~= "" or not ev.record then
-    return
-  end
-  local bid = ctx.block_id
-  local sid = ctx.session_id
-  local rec = ev.record
-  local state = rec.state
-  local prev = last_state[bid]
-  last_state[bid] = state
-
-  if state == "working" then
-    cancel_blocked_timer(bid)
-    notified_blocked[bid] = nil
-    if not working_since[bid] then
-      working_since[bid] = os.time()
-    end
-    return
-  end
-
-  if state == "blocked" then
-    if notified_blocked[bid] or blocked_timers[bid] then
+  rex.on("terminal.program_status_changed", function(ctx, ev)
+    if ev.id ~= "" or not ev.record then
       return
     end
-    local kind_text = BLOCKED_KIND_ZH[rec.kind] or "等待确认"
-    blocked_timers[bid] = rex.after(BLOCKED_DEBOUNCE, function()
-      blocked_timers[bid] = nil
-      if last_state[bid] ~= "blocked" then
+    local bid = ctx.block_id
+    local sid = ctx.session_id
+    local rec = ev.record
+    local state = rec.state
+    local prev = last_state[bid]
+    last_state[bid] = state
+
+    if state == "working" then
+      cancel_blocked_timer(bid)
+      notified_blocked[bid] = nil
+      if not working_since[bid] then
+        working_since[bid] = os.time()
+      end
+      return
+    end
+
+    if state == "blocked" then
+      if notified_blocked[bid] or blocked_timers[bid] then
         return
       end
-      notified_blocked[bid] = true
+      local kind_text = BLOCKED_KIND_ZH[rec.kind] or "等待确认"
+      blocked_timers[bid] = rex.after(BLOCKED_DEBOUNCE, function()
+        blocked_timers[bid] = nil
+        if last_state[bid] ~= "blocked" then
+          return
+        end
+        notified_blocked[bid] = true
+        local s_label, subtitle, thread_id = build_context_labels(sid, bid, rec)
+        send_brrr(
+          HOSTNAME .. " · " .. s_label .. "：" .. kind_text,
+          subtitle,
+          "当前任务停在人工确认环节，回 Rex 处理后继续。",
+          thread_id
+        )
+      end)
+      return
+    end
+
+    cancel_blocked_timer(bid)
+    notified_blocked[bid] = nil
+
+    local started = working_since[bid]
+    working_since[bid] = nil
+    local elapsed = started and (os.time() - started) or 0
+
+    if NOTIFY_DONE and state == "done" and prev == "working" and elapsed >= MIN_DONE_SECONDS then
       local s_label, subtitle, thread_id = build_context_labels(sid, bid, rec)
       send_brrr(
-        HOSTNAME .. " · " .. s_label .. "：" .. kind_text,
+        HOSTNAME .. " · " .. s_label .. "：任务已完成",
         subtitle,
-        "当前任务停在人工确认环节，回 Rex 处理后继续。",
+        "耗时 " .. format_duration_zh(elapsed) .. "，可以回 Rex 验收结果。",
         thread_id
       )
-    end)
-    return
-  end
-
-  cancel_blocked_timer(bid)
-  notified_blocked[bid] = nil
-
-  local started = working_since[bid]
-  working_since[bid] = nil
-  local elapsed = started and (os.time() - started) or 0
-
-  if NOTIFY_DONE and state == "done" and prev == "working" and elapsed >= MIN_DONE_SECONDS then
-    local s_label, subtitle, thread_id = build_context_labels(sid, bid, rec)
-    send_brrr(
-      HOSTNAME .. " · " .. s_label .. "：任务已完成",
-      subtitle,
-      "耗时 " .. format_duration_zh(elapsed) .. "，可以回 Rex 验收结果。",
-      thread_id
-    )
-  elseif state == "error" and (elapsed >= MIN_ERROR_SECONDS or prev == "working") then
-    local s_label, subtitle, thread_id = build_context_labels(sid, bid, rec)
-    local duration_note = elapsed > 0 and ("运行 " .. format_duration_zh(elapsed) .. "后失败，") or ""
-    send_brrr(
-      HOSTNAME .. " · " .. s_label .. "：任务出错",
-      subtitle,
-      duration_note .. "请到 " .. HOSTNAME .. " 的 Rex 窗格查看输出。",
-      thread_id
-    )
-  end
-end)
+    elseif state == "error" and (elapsed >= MIN_ERROR_SECONDS or prev == "working") then
+      local s_label, subtitle, thread_id = build_context_labels(sid, bid, rec)
+      local duration_note = elapsed > 0 and ("运行 " .. format_duration_zh(elapsed) .. "后失败，") or ""
+      send_brrr(
+        HOSTNAME .. " · " .. s_label .. "：任务出错",
+        subtitle,
+        duration_note .. "请到 " .. HOSTNAME .. " 的 Rex 窗格查看输出。",
+        thread_id
+      )
+    end
+  end)
+end
 
 -- Defer initial seeding until rex do --all attaches to existing sessions.
 rex.after(0.2, seed_existing_state)
