@@ -441,6 +441,72 @@ def _check_macos_services(
     return issues
 
 
+def _check_rex_config(home: Path, rex_exe: str) -> list[tuple[str, str]]:
+    xdg_raw = (
+        os.environ.get("XDG_CONFIG_HOME", "").strip()
+        if home.resolve() == Path.home().resolve()
+        else ""
+    )
+    xdg = Path(xdg_raw).expanduser() if xdg_raw else home / ".config"
+    cfg = xdg / "rex/init.lua"
+    if not cfg.is_file():
+        return []
+    try:
+        r = subprocess.run(
+            [rex_exe, "config", "check", str(cfg), "--json"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return [("ERROR", f"rex.config: failed ({error})")]
+
+    issues: list[tuple[str, str]] = []
+    try:
+        data = json.loads(r.stdout) if r.stdout.strip() else None
+    except json.JSONDecodeError:
+        data = None
+
+    if not isinstance(data, dict):
+        if r.returncode != 0:
+            detail = (r.stderr or r.stdout).strip().splitlines()
+            first = detail[0] if detail else f"exited {r.returncode}"
+            return [("ERROR", f"rex.config: {first}")]
+        return [("WARN", "rex.config: invalid JSON from config check")]
+
+    if data.get("settings_incomplete"):
+        issues.append((
+            "ERROR",
+            "rex.config: init.lua stopped before completing (Program Resume disabled)",
+        ))
+
+    for diag in data.get("diagnostics") or []:
+        if not isinstance(diag, dict):
+            continue
+        severity = str(diag.get("severity") or "warning").lower()
+        level = "ERROR" if severity == "error" else "WARN"
+        src = str(diag.get("source") or cfg)
+        msg = str(diag.get("message") or "diagnostic")
+        issues.append((level, f"rex.config: {src}: {msg}"))
+
+    for omitted in data.get("resume_rules_omitted") or []:
+        if not isinstance(omitted, dict):
+            continue
+        reason = str(omitted.get("reason") or "")
+        if reason in {"removed", "off"}:
+            continue
+        name = str(omitted.get("name") or "unknown")
+        issues.append(("WARN", f"rex.config: resume rule '{name}' omitted ({reason})"))
+
+    if r.returncode != 0 and not any(lvl == "ERROR" for lvl, _ in issues):
+        detail = (r.stderr or r.stdout).strip().splitlines()
+        first = detail[0] if detail else f"exited {r.returncode}"
+        issues.append(("ERROR", f"rex.config: {first}"))
+
+    return issues
+
+
 def _run_external_doctor(name: str, cmd: tuple[str, ...]) -> tuple[str, str] | None:
     try:
         r = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
@@ -507,6 +573,8 @@ def run_check(
             return out
 
         tasks.extend((_lint_task, _diff_task))
+        if rex_exe := executable_finder("rex"):
+            tasks.append(lambda e=rex_exe: _check_rex_config(home, e))
         for name, tool, args in (
             ("mise.doctor", "mise", ("doctor",)),
             ("brew.doctor", "brew", ("doctor",)),

@@ -15,6 +15,7 @@ from pathlib import Path
 _SUBPROCESS_ERRORS = (OSError, subprocess.SubprocessError)
 _PARSE_ERRORS = (OSError, ValueError, TypeError)
 _BACKOFF_SCHEDULE = (5.0, 15.0, 30.0, 60.0)
+_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60
 
 
 def _xdg_dir(env_name: str, default_rel: str) -> Path:
@@ -44,6 +45,30 @@ def _write_cache_atomic(cache_dir: Path, cache_file: Path, value: str) -> None:
         if tmp_path is not None:
             with contextlib.suppress(OSError):
                 tmp_path.unlink()
+
+
+def _prune_stale_cache(cache_dir: Path, now: float, keep_names: frozenset[str]) -> None:
+    if cache_dir.is_symlink() or not cache_dir.is_dir():
+        return
+    try:
+        with os.scandir(cache_dir) as entries:
+            for entry in entries:
+                name = entry.name
+                if name in keep_names or not name.startswith("agy-"):
+                    continue
+                if not name.endswith((".state", ".fail")):
+                    continue
+                if entry.is_symlink():
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if now - st.st_mtime > _CACHE_TTL_SECONDS:
+                    with contextlib.suppress(OSError):
+                        Path(entry.path).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _read_fail_state(fail_file: Path, cache_key: str) -> tuple[int, float]:
@@ -127,6 +152,9 @@ def _report_rex_resume(state: dict) -> None:
             _write_cache_atomic(cache_dir, cache_file, cache_key)
             if not fail_file.is_symlink():
                 fail_file.unlink(missing_ok=True)
+            _prune_stale_cache(
+                cache_dir, now, frozenset({cache_file.name, fail_file.name})
+            )
         else:
             next_count = fail_count + 1
             delay = _BACKOFF_SCHEDULE[min(next_count - 1, len(_BACKOFF_SCHEDULE) - 1)]

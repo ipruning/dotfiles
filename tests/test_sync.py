@@ -77,7 +77,16 @@ def test_manifest_loads_all_apps_and_linux_lite(tmp_path: Path) -> None:
     assert set(mappings) == expected_apps
     assert "zed" not in mappings
     linux_lite = {name for name, m in mappings.items() if m.linux_lite}
-    assert linux_lite == {"amp", "atuin", "btop", "git", "herdr", "mise", "rex"}
+    assert linux_lite == {
+        "amp",
+        "antigravity",
+        "atuin",
+        "btop",
+        "git",
+        "herdr",
+        "mise",
+        "rex",
+    }
 
     # Reject dot paths (Path('.').parts == ()) in both home and xdg.
     for key in ("home", "xdg"):
@@ -322,10 +331,17 @@ def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(
     private.chmod(0o664)
     (home / ".gitconfig").write_text("[core]\n\teditor = vim\n")
 
+    (home / ".config/rex").mkdir(parents=True)
+    (home / ".config/rex/init.lua").write_text("-- dummy\n")
+
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     for name, body in (
         ("mise", "#!/bin/sh\nexit 1\n"),
+        (
+            "rex",
+            '#!/bin/sh\nprintf \'%s\\n\' \'{"settings_incomplete":true,"diagnostics":[{"severity":"warning","source":"init.lua:1","message":"bad flag"}],"resume_rules_omitted":[{"name":"copilot","reason":"removed"},{"name":"claude","reason":"mistake"}]}\'\nexit 0\n',
+        ),
         (
             "macos-session-health",
             '#!/bin/sh\necho \'[{"loaded": true, "last_snapshot_status": "error", "last_delivery_error": "timeout"}]\'\n',
@@ -360,6 +376,10 @@ def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(
     assert "last snapshot status=error" in joined
     assert "last notification delivery error" in joined
     assert "ERROR mise.doctor" in joined
+    assert "ERROR rex.config: init.lua stopped before completing" in joined
+    assert "WARN rex.config: init.lua:1: bad flag" in joined
+    assert "WARN rex.config: resume rule 'claude' omitted (mistake)" in joined
+    assert "copilot" not in joined
 
 
 def test_host_policy_validation_and_audit_only_blocks_all_mutations(

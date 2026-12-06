@@ -21,6 +21,8 @@ REPORT_PATH = REPO_ROOT / "reference/.config/rex/osc7577-report.py"
 STATUSLINE_PATH = REPO_ROOT / "reference/.gemini/antigravity-cli/statusline.py"
 AMP_PLUGIN_PATH = REPO_ROOT / "reference/.config/amp/plugins/rex-resume.ts"
 ACTIONS_PATH = REPO_ROOT / "reference/.config/rex/actions.lua"
+RESUME_PATH = REPO_ROOT / "reference/.config/rex/resume.lua"
+INIT_PATH = REPO_ROOT / "reference/.config/rex/init.lua"
 WATCH_PATH = REPO_ROOT / "reference/.config/rex/watch.lua"
 RXS_BIN = REPO_ROOT / "reference/.local/bin/rxs"
 
@@ -209,11 +211,27 @@ def test_statusline_xdg_cache_token_digest_and_failure_backoff(tmp_path: Path) -
     assert "tok-beta" not in state_files[0].read_text()
     assert "--strict-exit" in log_file.read_text()
 
-    # 3) Same key hits cache (still 2 calls); rotated token invalidates cache (3rd call).
+    # 3) Same key hits cache (still 2 calls); rotated token invalidates cache (3rd call)
+    # and prunes stale cache files older than TTL while keeping fresh ones and symlinks.
+    cache_dir = xdg_cache / "rex-osc7577"
+    stale_file = cache_dir / "agy-99999.state"
+    fresh_file = cache_dir / "agy-99998.state"
+    outside_target = tmp_path / "outside.txt"
+    outside_target.write_text("keep")
+    stale_link = cache_dir / "agy-99997.state"
+    stale_file.write_text("old")
+    fresh_file.write_text("recent")
+    stale_link.symlink_to(outside_target)
+    old_ts = 1_000_000_000
+    os.utime(stale_file, (old_ts, old_ts))
+
     run_sl({"FAKE_RC": "0", "OSC7577_TOKEN": "tok-beta"})
     assert len(log_file.read_text().splitlines()) == 2
     run_sl({"FAKE_RC": "0", "OSC7577_TOKEN": "tok-gamma"})
     assert len(log_file.read_text().splitlines()) == 3
+    assert not stale_file.exists()
+    assert fresh_file.exists()
+    assert stale_link.is_symlink() and outside_target.exists()
 
 
 def test_amp_plugin_caches_success_and_backs_off_failures(tmp_path: Path) -> None:
@@ -232,17 +250,25 @@ def test_amp_plugin_caches_success_and_backs_off_failures(tmp_path: Path) -> Non
     driver = tmp_path / "driver.mjs"
     driver.write_text(
         f"""
-import plugin from {json.dumps(str(AMP_PLUGIN_PATH))};
+import plugin, {{ description }} from {json.dumps(str(AMP_PLUGIN_PATH))};
+if (typeof description !== "string" || description.length === 0 || description.length > 300) {{
+  throw new Error("invalid plugin description");
+}}
 const handlers = {{}};
 plugin({{ on: (ev, fn) => {{ handlers[ev] = fn; }} }});
-const payload = {{ thread: {{ id: "T-11111111-1111-1111-1111-111111111111" }} }};
+const payload1 = {{ thread: {{ id: "T-11111111-1111-1111-1111-111111111111" }} }};
+const payload2 = {{ thread: {{ id: "T-22222222-2222-2222-2222-222222222222" }} }};
+handlers["session.start"](payload1);
 for (let i = 0; i < 5; i++) {{
-  handlers["agent.start"](payload);
-  handlers["agent.end"](payload);
+  handlers["agent.start"](payload1);
+  handlers["agent.end"](payload1);
 }}
+// Switching to another thread fires session.start and emits immediately.
+handlers["session.start"](payload2);
+handlers["agent.start"](payload2);
 process.env.OSC7577_TOKEN = "tok-2";
-handlers["agent.start"](payload);
-handlers["agent.end"](payload);
+handlers["session.start"](payload2);
+handlers["agent.end"](payload2);
 """
     )
     env = {
@@ -260,8 +286,8 @@ handlers["agent.end"](payload);
     )
     assert proc.returncode == 0, proc.stderr
     lines = log_file.read_text().splitlines()
-    # 10 events on tok-1 -> 1 spawn; 2 events on tok-2 -> 1 spawn (2 total).
-    assert len(lines) == 2, lines
+    # thread1 on tok-1 (1) + thread2 on tok-1 (1) + thread2 on tok-2 (1) = 3 spawns.
+    assert len(lines) == 3, lines
     assert all("--strict-exit" in line for line in lines)
 
 
@@ -326,7 +352,7 @@ def test_rex_lua_behavioral_replays_single_process(tmp_path: Path) -> None:
     harness = tmp_path / "rex_batch_harness.lua"
     harness.write_text(
         r"""
-local watch_path, actions_path, brrr_bin = arg[1], arg[2], arg[3]
+local watch_path, actions_path, resume_path, brrr_bin = arg[1], arg[2], arg[3], arg[4]
 
 local function run_watch_case(name, fn)
   local handlers, timers, started = {}, {}, {}
@@ -472,15 +498,102 @@ do
   assert(res.address == "::1" and res.port == 8080)
 end
 
+-- Case 5: resume.lua registers expected trust and detect rules cleanly.
+do
+  local settings = {}
+  rex = {
+    set = function(k, v) settings[k] = v end,
+    match = {
+      uuid = setmetatable({}, { __call = function(_, opts) return { match = "uuid", opts = opts } end }),
+      id = { match = "id" },
+      name = { match = "name" },
+      any = { match = "any" },
+    },
+  }
+  assert(loadfile(resume_path))()
+  assert(settings["resume.trust.copilot"] == false)
+  assert(settings["resume.trust.claude.flags.--dangerously-skip-permissions"] == "drop")
+  assert(settings["resume.trust.codex.flags.--no-alt-screen"] == "keep")
+  assert(settings["resume.trust.agy"].flags["--model"][1] == "keep")
+  assert(settings["resume.trust.agy"].flags["-p"] == nil)
+  assert(settings["resume.trust.yazi"].flags["--cwd-file"][1] == "drop")
+  assert(settings["resume.trust.pueue-follow"].detect == true)
+  assert(settings["resume.trust.pueue-follow-id"].detect == true)
+end
+
 print("REX_BATCH_OK")
 """,
         encoding="utf-8",
     )
     proc = subprocess.run(
-        [lua_bin, str(harness), str(WATCH_PATH), str(ACTIONS_PATH), str(fake_brrr)],
+        [
+            lua_bin,
+            str(harness),
+            str(WATCH_PATH),
+            str(ACTIONS_PATH),
+            str(RESUME_PATH),
+            str(fake_brrr),
+        ],
         check=False,
         capture_output=True,
         text=True,
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
     assert "REX_BATCH_OK" in proc.stdout
+
+
+def test_rex_config_check_repo_reference() -> None:
+    rex_bin = shutil.which("rex")
+    if rex_bin is None:
+        pytest.skip("rex not installed")
+
+    proc = subprocess.run(
+        [rex_bin, "config", "check", str(INIT_PATH), "--json"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    data = json.loads(proc.stdout)
+    assert data["exists"] is True
+    assert data["settings_incomplete"] is False
+    assert data["diagnostics"] == []
+
+    omitted = {item["name"]: item["reason"] for item in data["resume_rules_omitted"]}
+    assert omitted == {
+        "copilot": "removed",
+        "gemini": "removed",
+        "opencode": "removed",
+        "vibe": "removed",
+    }
+
+    rules = {item["name"]: item for item in data["resume_rules"]}
+    assert {
+        "agy",
+        "amp",
+        "btop",
+        "claude",
+        "codex",
+        "crush",
+        "lazygit",
+        "pi",
+        "pueue-follow",
+        "pueue-follow-id",
+        "ssh",
+        "yazi",
+    } <= set(rules)
+
+    assert rules["claude"]["rule"]["flags"]["--dangerously-skip-permissions"] == "drop"
+    assert "CODEX_HOME" in rules["codex"].get("kept_env", [])
+    assert rules["codex"]["rule"]["flags"]["--no-alt-screen"] == "keep"
+    assert (
+        rules["codex"]["rule"]["flags"]["--dangerously-bypass-approvals-and-sandbox"]
+        == "drop"
+    )
+    assert "exec" in rules["codex"]["rule"]["except"]
+    assert rules["agy"]["rule"]["flags"]["--dangerously-skip-permissions"] == "drop"
+    assert "-p" not in rules["agy"]["rule"]["flags"]
+    assert "acp" in rules["agy"]["rule"]["except"]
+    assert rules["yazi"]["rule"]["detect"] is True
+    assert rules["yazi"]["rule"]["flags"]["--cwd-file"]["1"] == "drop"

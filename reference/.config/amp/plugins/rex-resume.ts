@@ -4,9 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+export const description =
+  "Report interactive Amp thread IDs to Rex via OSC 7577 for session restore";
+
 type AmpPluginApi = {
   on: (
-    event: "agent.start" | "agent.end",
+    event: "session.start" | "agent.start" | "agent.end",
     handler: (payload: unknown) => void | Promise<void>,
   ) => void;
 };
@@ -87,6 +90,7 @@ function report(payload: unknown): void {
 }
 
 export default function (amp: AmpPluginApi) {
+  amp.on("session.start", report);
   amp.on("agent.start", report);
   amp.on("agent.end", report);
 }
