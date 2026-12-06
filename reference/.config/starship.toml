@@ -7,7 +7,9 @@ $git_branch\
 $git_status\
 $cmd_duration\
 $battery\
-$custom
+${env_var.DOTFILES_GH_USER}\
+${env_var.DOTFILES_MODAL_PROFILE}\
+${env_var.DOTFILES_STICKY_NOTE}
 $character\
 """
 add_newline = false
@@ -15,7 +17,7 @@ scan_timeout = 100
 command_timeout = 1_000
 
 [sudo]
-disabled = false
+disabled = true
 format = "[$symbol]($style)"
 style = "bold red"
 symbol = "SU "
@@ -29,30 +31,17 @@ style_user = "bold yellow"
 format = "[$hostname]($style) "
 style = "bold yellow"
 
-[custom.gh_user]
-# 集换社工作目录由 ~/Developer/jihuanshe/mise.toml 的 GH_TOKEN 换成 alex-jhs，
-# 经 mise shim 启动的 gh 使用它；其他目录显示 hosts.yml 里全局 active 的账号。
-command = "case \"$PWD/\" in \"$HOME/Developer/jihuanshe/\"*) printf '%s\\n' alex-jhs ;; *) [ -f \"$HOME/.config/gh/hosts.yml\" ] || exit 0; host=\"${GH_HOST:-github.com}:\"; found=0; while IFS= read -r line; do case \"$line\" in *\"$host\"*) found=1 ;; *'user:'*) if [ \"$found\" = 1 ]; then u=\"${line#*user:}\"; while [ \"${u# }\" != \"$u\" ]; do u=\"${u# }\"; done; printf '%s\\n' \"$u\"; break; fi ;; esac; done < \"$HOME/.config/gh/hosts.yml\" ;; esac"
-format = '([\[$symbol$output\]]($style) )'
-require_repo = true
-shell = ["/bin/sh"]
+[env_var.DOTFILES_GH_USER]
+format = '[\[$env_value\]]($style) '
 style = "bold dimmed yellow"
-when = true
 
-[custom.modal_profile]
-command = "[ -f \"$HOME/.modal.toml\" ] || exit 0; s=\"\"; a=\"\"; e=\"\"; while IFS= read -r l || [ -n \"$l\" ]; do case \"$l\" in '['*']') if [ -n \"$s\" ] && [ \"$a\" = true ]; then printf '%s\\n' \"${s}${e:+ $e}\"; exit 0; fi; s=\"${l#[}\"; s=\"${s%]}\"; a=\"\"; e=\"\" ;; *active*=*) k=\"${l%%=*}\"; k=\"${k#\"${k%%[![:space:]]*}\"}\"; k=\"${k%\"${k##*[![:space:]]}\"}\"; if [ \"$k\" = active ]; then v=\"${l#*=}\"; v=\"${v#\"${v%%[![:space:]]*}\"}\"; v=\"${v%\"${v##*[![:space:]]}\"}\"; [ \"$v\" = true ] && a=true; fi ;; *environment*=*) k=\"${l%%=*}\"; k=\"${k#\"${k%%[![:space:]]*}\"}\"; k=\"${k%\"${k##*[![:space:]]}\"}\"; if [ \"$k\" = environment ]; then v=\"${l#*=}\"; v=\"${v#\"${v%%[![:space:]]*}\"}\"; v=\"${v%\"${v##*[![:space:]]}\"}\"; v=\"${v#\\\"}\"; v=\"${v%\\\"}\"; e=\"$v\"; fi ;; esac; done < \"$HOME/.modal.toml\"; [ -n \"$s\" ] && [ \"$a\" = true ] && printf '%s\\n' \"${s}${e:+ $e}\""
-format = '([\[$symbol$output\]]($style) )'
-require_repo = true
-shell = ["/bin/sh"]
+[env_var.DOTFILES_MODAL_PROFILE]
+format = '[\[$env_value\]]($style) '
 style = "bold dimmed green"
-when = true
 
-[custom.sticky_note]
-command = "[ -f \"$HOME/.sticky_note\" ] && cat \"$HOME/.sticky_note\""
-format = "(📌 [$output]($style) )"
-shell = ["/bin/sh"]
+[env_var.DOTFILES_STICKY_NOTE]
+format = "📌 [$env_value]($style) "
 style = "bold yellow"
-when = true
 
 [directory]
 read_only = " [RO]"

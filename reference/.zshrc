@@ -46,17 +46,32 @@ GENERATED_COMPLETIONS_DIR="$DOTFILES_ROOT/generated/completions"
 
 [[ -d "$GENERATED_COMPLETIONS_DIR" ]] && fpath=("$GENERATED_COMPLETIONS_DIR" $fpath)
 [[ -d "$HOME/.orbstack/shell/completions/zsh" ]] && fpath+=("$HOME/.orbstack/shell/completions/zsh")
-autoload -Uz compinit
-# Expand the age qualifier outside [[ ]], where it would be a literal string.
-stale_compdumps=( ~/.zcompdump(N.mh+24) )
-if [[ ! -s ~/.zcompdump ]] || (( ${#stale_compdumps} )); then
-  compinit -i
-  [[ -s ~/.zcompdump ]] && zcompile ~/.zcompdump
-else
-  compinit -i -C
-  [[ -s ~/.zcompdump && ( ! -s ~/.zcompdump.zwc || ~/.zcompdump -nt ~/.zcompdump.zwc ) ]] && zcompile ~/.zcompdump
-fi
-unset stale_compdumps
+
+# Defer compinit until first zle-line-init so non-TTY `zsh -i -c` skips it and
+# interactive terminals paint the first prompt before building completions.
+typeset -ga _dotfiles_compdef_queue=()
+compdef() {
+  _dotfiles_compdef_queue+=("${(j:\0:)@}")
+}
+_dotfiles_init_compinit() {
+  (( $+functions[compdef] )) && unfunction compdef
+  autoload -Uz compinit
+  local -a stale_compdumps
+  stale_compdumps=( ~/.zcompdump(N.mh+24) )
+  if [[ ! -s ~/.zcompdump ]] || (( ${#stale_compdumps} )); then
+    compinit -i
+    [[ -s ~/.zcompdump ]] && zcompile ~/.zcompdump
+  else
+    compinit -i -C
+    [[ -s ~/.zcompdump && ( ! -s ~/.zcompdump.zwc || ~/.zcompdump -nt ~/.zcompdump.zwc ) ]] && zcompile ~/.zcompdump
+  fi
+  local entry
+  for entry in "${_dotfiles_compdef_queue[@]}"; do
+    compdef "${(@0)entry}"
+  done
+  unset _dotfiles_compdef_queue
+  unfunction _dotfiles_init_compinit
+}
 
 ZSH_SHELL_DIR="$DOTFILES_ROOT/shell/zsh"
 

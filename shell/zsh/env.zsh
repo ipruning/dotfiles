@@ -16,6 +16,125 @@ if command -v starship >/dev/null 2>&1 && [[ -f "$GENERATED_FUNCTIONS_DIR/_stars
   source "$GENERATED_FUNCTIONS_DIR/_starship.zsh" || eval "$(starship init zsh)"
   # Skip spawning a second `starship prompt --right` on every prompt unless opted in.
   [[ -z ${DOTFILES_STARSHIP_RPROMPT:-} ]] && unset RPROMPT
+
+  # Populate Starship env_var modules in pure Zsh (zero forks per prompt).
+  zmodload -F zsh/stat b:zstat 2>/dev/null
+  typeset -g _dotfiles_gh_hosts_mtime="" _dotfiles_gh_default_user=""
+  typeset -g _dotfiles_modal_mtime="" _dotfiles_modal_cached=""
+  _dotfiles_refresh_prompt_env() {
+    local dir="$PWD" in_repo=0
+    while true; do
+      if [[ -e "$dir/.git" ]]; then
+        in_repo=1
+        break
+      fi
+      [[ "$dir" == "/" || -z "$dir" ]] && break
+      dir="${dir:h}"
+    done
+
+    if (( in_repo )); then
+      if [[ "$PWD/" == "$HOME/Developer/jihuanshe/"* ]]; then
+        export DOTFILES_GH_USER="alex-jhs"
+      else
+        local hosts_file="$HOME/.config/gh/hosts.yml" mtime=""
+        if [[ -r "$hosts_file" ]]; then
+          local -a st
+          zstat -A st +mtime -- "$hosts_file" 2>/dev/null && mtime="${st[1]}"
+          if [[ -z "$mtime" || "$mtime" != "$_dotfiles_gh_hosts_mtime" ]]; then
+            _dotfiles_gh_hosts_mtime="$mtime"
+            _dotfiles_gh_default_user=""
+            local host="${GH_HOST:-github.com}:" found=0 line u
+            while IFS= read -r line; do
+              if [[ "$line" == *"$host"* ]]; then
+                found=1
+              elif (( found )) && [[ "$line" == *"user:"* ]]; then
+                u="${line#*user:}"
+                u="${u#"${u%%[![:space:]]*}"}"
+                u="${u%"${u##*[![:space:]]}"}"
+                _dotfiles_gh_default_user="$u"
+                break
+              fi
+            done < "$hosts_file"
+          fi
+        else
+          _dotfiles_gh_hosts_mtime=""
+          _dotfiles_gh_default_user=""
+        fi
+        if [[ -n "$_dotfiles_gh_default_user" ]]; then
+          export DOTFILES_GH_USER="$_dotfiles_gh_default_user"
+        else
+          unset DOTFILES_GH_USER
+        fi
+      fi
+
+      local modal_file="$HOME/.modal.toml" mmtime=""
+      if [[ -r "$modal_file" ]]; then
+        local -a mst
+        zstat -A mst +mtime -- "$modal_file" 2>/dev/null && mmtime="${mst[1]}"
+        if [[ -z "$mmtime" || "$mmtime" != "$_dotfiles_modal_mtime" ]]; then
+          _dotfiles_modal_mtime="$mmtime"
+          _dotfiles_modal_cached=""
+          local line sec="" act="" menv="" k v
+          while IFS= read -r line || [[ -n "$line" ]]; do
+            if [[ "$line" == '['*']' ]]; then
+              if [[ -n "$sec" && "$act" == true ]]; then
+                _dotfiles_modal_cached="${sec}${menv:+ $menv}"
+                break
+              fi
+              sec="${line#\[}"
+              sec="${sec%\]}"
+              act=""
+              menv=""
+            elif [[ "$line" == *"="* ]]; then
+              k="${line%%=*}"
+              k="${k#"${k%%[![:space:]]*}"}"
+              k="${k%"${k##*[![:space:]]}"}"
+              if [[ "$k" == active ]]; then
+                v="${line#*=}"
+                v="${v#"${v%%[![:space:]]*}"}"
+                v="${v%"${v##*[![:space:]]}"}"
+                [[ "$v" == true ]] && act=true
+              elif [[ "$k" == environment ]]; then
+                v="${line#*=}"
+                v="${v#"${v%%[![:space:]]*}"}"
+                v="${v%"${v##*[![:space:]]}"}"
+                v="${v#\"}"
+                v="${v%\"}"
+                menv="$v"
+              fi
+            fi
+          done < "$modal_file"
+          if [[ -z "$_dotfiles_modal_cached" && -n "$sec" && "$act" == true ]]; then
+            _dotfiles_modal_cached="${sec}${menv:+ $menv}"
+          fi
+        fi
+      else
+        _dotfiles_modal_mtime=""
+        _dotfiles_modal_cached=""
+      fi
+      if [[ -n "$_dotfiles_modal_cached" ]]; then
+        export DOTFILES_MODAL_PROFILE="$_dotfiles_modal_cached"
+      else
+        unset DOTFILES_MODAL_PROFILE
+      fi
+    else
+      unset DOTFILES_GH_USER DOTFILES_MODAL_PROFILE
+    fi
+
+    if [[ -r "$HOME/.sticky_note" ]]; then
+      local note="$(<"$HOME/.sticky_note")"
+      note="${note%$'\n'}"
+      if [[ -n "$note" ]]; then
+        export DOTFILES_STICKY_NOTE="$note"
+      else
+        unset DOTFILES_STICKY_NOTE
+      fi
+    else
+      unset DOTFILES_STICKY_NOTE
+    fi
+  }
+  autoload -Uz add-zsh-hook
+  add-zsh-hook precmd _dotfiles_refresh_prompt_env
 fi
 
 # 👇 zsh options
@@ -151,6 +270,7 @@ if [[ -o zle && -t 0 && -t 1 ]]; then
   _dotfiles_load_zle_plugins() {
     add-zle-hook-widget -d zle-line-init _dotfiles_load_zle_plugins
     unfunction _dotfiles_load_zle_plugins
+    (( $+functions[_dotfiles_init_compinit] )) && _dotfiles_init_compinit
     local plugins_dir="$DOTFILES_ROOT/generated/plugins"
     if [[ -f "$plugins_dir/fzf-tab/fzf-tab.plugin.zsh" ]]; then
       source "$plugins_dir/fzf-tab/fzf-tab.plugin.zsh"
