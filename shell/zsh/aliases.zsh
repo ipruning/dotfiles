@@ -20,6 +20,8 @@ alias rsyncssh="rsync -Pr"
 
 alias cdr='cd "$(git rev-parse --show-toplevel)"'
 
+alias rxs='/usr/bin/python3 "$HOME/.config/rex/osc7501-wrap.py"'
+
 # 👇 macOS
 if [[ $OSTYPE == darwin* ]]; then
   alias surge="/Applications/Surge.app/Contents/Applications/surge-cli"
