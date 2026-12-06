@@ -1,0 +1,5 @@
+# Workspace default GitHub CLI account under ~/Developer/jihuanshe.
+# Preserves an explicit caller GH_TOKEN override (for example cross-org `gh -R`).
+# Git operations select the same account via ~/.private.gitconfig.
+[env]
+GH_TOKEN = "{% set cur = get_env(name='GH_TOKEN', default='') %}{% if cur != '' %}{{ cur }}{% else %}{{ exec(command='m=$(command -v mise || printf %s \"$HOME/.local/bin/mise\"); \"$m\" exec --quiet -C \"$HOME\" -- gh auth token --user alex-jhs 2>/dev/null || true') }}{% endif %}"
