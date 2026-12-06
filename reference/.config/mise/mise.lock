@@ -38,22 +38,27 @@ specifiers = ["latest"]
 [tools.bun."platforms.linux-x64"]
 checksum = "sha256:94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb"
 url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip"
+url_api = "https://api.github.com/repos/oven-sh/bun/releases/assets/766782581"
 
 [tools.bun."platforms.linux-x64-baseline"]
 checksum = "sha256:dcb23a18a1c2fff12d57bcef696dbbb42eb67fde29f43816ecb595459a24c463"
 url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64-baseline.zip"
+url_api = "https://api.github.com/repos/oven-sh/bun/releases/assets/766783535"
 
 [tools.bun."platforms.linux-x64-musl"]
 checksum = "sha256:9b6bdba1fa0914b6adfe48e4438212e2c106d9199b77ba642a9b8a3968a49a59"
 url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64-musl.zip"
+url_api = "https://api.github.com/repos/oven-sh/bun/releases/assets/766782734"
 
 [tools.bun."platforms.linux-x64-musl-baseline"]
 checksum = "sha256:96fb94108eed872ff623ed39007d6b5699a83a5d0086fcfba84921c18145e3e6"
 url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64-musl-baseline.zip"
+url_api = "https://api.github.com/repos/oven-sh/bun/releases/assets/766783603"
 
 [tools.bun."platforms.macos-arm64"]
 checksum = "sha256:b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10"
 url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-darwin-aarch64.zip"
+url_api = "https://api.github.com/repos/oven-sh/bun/releases/assets/766782467"
 
 [[tools."cargo:https://github.com/ipruning/atuin"]]
 version = "rev:7d6edb62b87d253893206043162ef662b34884ae"
@@ -147,6 +152,7 @@ url_api = "https://api.github.com/repos/larksuite/cli/releases/assets/731445048"
 
 [tools."github:larksuite/cli"."platforms.macos-arm64"]
 checksum = "sha256:d068a27f608335016a8a7fb1b3cd1fccfb96bda92075a027e2bf1c4c23134e30"
+checksum_source = "mise-versions"
 url = "https://github.com/larksuite/cli/releases/download/v1.0.100/lark-cli-1.0.100-darwin-arm64.tar.gz"
 url_api = "https://api.github.com/repos/larksuite/cli/releases/assets/731445041"
 
@@ -240,14 +246,15 @@ specifiers = ["latest"]
 
 [tools.hunk."platforms.linux-x64"]
 checksum = "sha256:fc3301151a9b35400b0223d73041cea85fb18972d6dc5c97a2bbdc427fad2afe"
-checksum_source = "mise-versions"
 url = "https://github.com/modem-dev/hunk/releases/download/v0.25.0/hunkdiff-linux-x64.tar.gz"
 url_api = "https://api.github.com/repos/modem-dev/hunk/releases/assets/736456200"
+provenance = "github-attestations"
 
 [tools.hunk."platforms.macos-arm64"]
 checksum = "sha256:2a577909b478242bc75982be30bc2c5ebf9a0044fc38aad94b111ab7e9a992e0"
 url = "https://github.com/modem-dev/hunk/releases/download/v0.25.0/hunkdiff-darwin-arm64.tar.gz"
 url_api = "https://api.github.com/repos/modem-dev/hunk/releases/assets/736456199"
+provenance = "github-attestations"
 
 [[tools.lazydocker]]
 version = "0.25.2"
@@ -323,8 +330,8 @@ specifiers = ["latest"]
 allow_low_downloads = "true"
 
 [[tools."npm:@openai/codex-security"]]
-version = "0.11.0"
-aube = { path = "locks/npm-openai-codex-security/0.11.0~19b6a9e3", digest = "sha256:1cc6c53972f25e877ab72d64b91441bc9aa8f8abd07cacdb8167fe959a78067a" }
+version = "0.12.1"
+aube = { path = "locks/npm-openai-codex-security/0.12.1~19b6a9e3", digest = "sha256:fa4ea52499522206bb2c9aac243513481d047df4d0e8e01d99e5cb8f65b879a2" }
 backend = "npm:@openai/codex-security"
 specifiers = ["latest"]
 
@@ -379,7 +386,7 @@ provenance = "github-attestations"
 version = "0.8.0"
 backend = "pypi:google-colab-cli"
 specifiers = ["latest"]
-uv = { path = "locks/pypi-google-colab-cli/0.8.0", digest = "sha256:126aff0f7d1b9cf6c161d52011138b8b8ef8bf0807d85f62df9bff19c11ba635" }
+uv = { path = "locks/pypi-google-colab-cli/0.8.0", digest = "sha256:c5c0f650a3a067869768d749ccc998967e138e96dbc5b76e12d703106d64d658" }
 
 [[tools.python]]
 version = "3.15.2"
@@ -423,21 +430,21 @@ backend = "core:rust"
 specifiers = ["latest"]
 
 [[tools.skillshare]]
-version = "0.36.2"
+version = "0.37.0"
 backend = "aqua:runkids/skillshare"
 specifiers = ["latest"]
 
 [tools.skillshare."platforms.linux-x64"]
-checksum = "sha256:83716dfb59dcff0759594796f86a495a3063b2e58ebe07baacdee61c24e5d484"
+checksum = "sha256:a396e7bd828ba46dbfe10b1449323202fa60e18f0b7c632215dd233d7ada7c28"
 checksum_source = "mise-versions"
-url = "https://github.com/runkids/skillshare/releases/download/v0.36.2/skillshare_0.36.2_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/runkids/skillshare/releases/assets/821356954"
+url = "https://github.com/runkids/skillshare/releases/download/v0.37.0/skillshare_0.37.0_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/runkids/skillshare/releases/assets/826611556"
 
 [tools.skillshare."platforms.macos-arm64"]
-checksum = "sha256:a487a28b88cffb674db447d60337f1c96c5c03c91200d600471341e1335eca91"
+checksum = "sha256:f076a220c88ddcd47226e71742508b5b5c998bfbcb32befdc84c1b12272bda69"
 checksum_source = "mise-versions"
-url = "https://github.com/runkids/skillshare/releases/download/v0.36.2/skillshare_0.36.2_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/runkids/skillshare/releases/assets/821356894"
+url = "https://github.com/runkids/skillshare/releases/download/v0.37.0/skillshare_0.37.0_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/runkids/skillshare/releases/assets/826611557"
 
 [[tools.starship]]
 version = "1.27.0"
@@ -504,18 +511,18 @@ checksum = "sha256:070ffef2a2b6877cd871864c16e29e8dd64a1a69cb493aaf4836c9d53c143
 url = "https://repo.yarnpkg.com/4.19.0/packages/yarnpkg-cli/bin/yarn.js"
 
 [[tools.zoxide]]
-version = "0.10.0"
+version = "0.11.0"
 backend = "aqua:ajeetdsouza/zoxide"
 specifiers = ["latest"]
 
 [tools.zoxide."platforms.linux-x64"]
-checksum = "sha256:2d93385b99f3e82cf2701609a1bffcad863fbeb75aa3fe7eb6be4d29be68b1ae"
+checksum = "sha256:566b8401ac2bf1bb8e3c7f823fc7061624b86ad330862ba99bcebd478dce19b0"
 checksum_source = "mise-versions"
-url = "https://github.com/ajeetdsouza/zoxide/releases/download/v0.10.0/zoxide-0.10.0-x86_64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/ajeetdsouza/zoxide/releases/assets/466316293"
+url = "https://github.com/ajeetdsouza/zoxide/releases/download/v0.11.0/zoxide-0.11.0-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/ajeetdsouza/zoxide/releases/assets/826644547"
 
 [tools.zoxide."platforms.macos-arm64"]
-checksum = "sha256:b55ae6f2f5f23d0a6ccb3bd4eeb2af9c7e0a6556e5255c82100e40305129bbb0"
+checksum = "sha256:9839424d03dd917b1042f5a2382d23f8681d190542a3983c81a653265db3b1a8"
 checksum_source = "mise-versions"
-url = "https://github.com/ajeetdsouza/zoxide/releases/download/v0.10.0/zoxide-0.10.0-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/ajeetdsouza/zoxide/releases/assets/466316174"
+url = "https://github.com/ajeetdsouza/zoxide/releases/download/v0.11.0/zoxide-0.11.0-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/ajeetdsouza/zoxide/releases/assets/826643712"
