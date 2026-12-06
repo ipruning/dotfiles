@@ -1405,13 +1405,21 @@ def test_skillshare_source_doctor_counts_nested_skills(tmp_path: Path) -> None:
 
     completed = subprocess.run(
         [sys.executable, BIN / "skillshare-source", "doctor", "--json"],
-        env={**os.environ, "SKILLSHARE_CONFIG": str(config)},
+        env={
+            **os.environ,
+            "PATH": str(tmp_path / "empty-bin"),
+            "SKILLSHARE_CONFIG": str(config),
+        },
         capture_output=True,
         text=True,
         check=False,
     )
     report = json.loads(completed.stdout)
     assert report["sources"][0]["skill_count"] == 2
+    assert any(
+        check["label"] == "skillshare" and check["ok"] is False
+        for check in report["checks"]
+    )
 
 
 def test_autocorrect_text_batches_multiple_cjk_paragraphs_in_one_call(

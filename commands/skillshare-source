@@ -647,7 +647,13 @@ def _doctor_report() -> dict:
     sources_exists = SOURCES_CFG.exists()
     add_check("environment", "Sources", sources_exists, str(SOURCES_CFG))
 
-    current = _current_source() if config_exists else ""
+    has_skillshare = shutil.which("skillshare") is not None
+    current = ""
+    if config_exists and has_skillshare:
+        try:
+            current = _current_source()
+        except (OSError, typer.Exit):
+            current = ""
     if current:
         add_check("environment", "Active source dir", Path(current).is_dir(), current)
     else:
@@ -677,7 +683,6 @@ def _doctor_report() -> dict:
             }
         )
 
-    has_skillshare = shutil.which("skillshare") is not None
     add_check("tools", "skillshare", has_skillshare, "required")
 
     required = {
