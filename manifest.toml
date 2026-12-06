@@ -1,0 +1,122 @@
+# Declarative mapping from reference/ to $HOME.
+# `xdg` paths live under reference/.config/<path> and $XDG_CONFIG_HOME/<path> (default ~/.config).
+# `home` paths live under reference/<path> and ~/<path>.
+# `linux_lite = true` marks apps synced on Linux Lite hosts.
+
+[apps.aerospace]
+xdg = ["aerospace/aerospace.toml"]
+
+[apps.amp]
+linux_lite = true
+xdg = ["amp/plugins/rex-resume.ts"]
+
+[apps.antigravity]
+home = [".gemini/antigravity-cli/statusline.py"]
+
+[apps.atuin]
+linux_lite = true
+xdg = ["atuin/config.toml"]
+
+[apps.bat]
+xdg = ["bat/config"]
+
+[apps.btop]
+linux_lite = true
+xdg = ["btop"]
+
+[apps.cursor]
+home = [
+    "Library/Application Support/Cursor/User/keybindings.json",
+    "Library/Application Support/Cursor/User/settings.json",
+]
+
+[apps.duckdb]
+home = [".duckdbrc"]
+
+[apps.gh]
+xdg = ["gh/config.yml"]
+
+[apps.ghostty]
+xdg = ["ghostty/config"]
+
+[apps.ghui]
+xdg = ["ghui/config.json"]
+
+[apps.git]
+linux_lite = true
+home = [".gitcommit", ".gitconfig", ".gitignore"]
+
+[apps.herdr]
+linux_lite = true
+xdg = ["herdr/config.toml"]
+
+[apps.hushlogin]
+home = [".hushlogin"]
+
+[apps.ignore]
+home = [".ignore"]
+
+[apps.karabiner-elements]
+xdg = ["karabiner/karabiner.json"]
+
+[apps.lazygit]
+xdg = ["lazygit/config.yml"]
+
+[apps.linearmouse]
+xdg = ["linearmouse/linearmouse.json"]
+
+[apps.mise]
+linux_lite = true
+xdg = ["mise/config.toml", "mise/mise.lock", "mise/locks"]
+
+[apps.nushell]
+xdg = ["nushell/config.nu", "nushell/env.nu"]
+
+[apps.rex]
+linux_lite = true
+xdg = [
+    "rex/actions.lua",
+    "rex/init.lua",
+    "rex/keys.lua",
+    "rex/osc7501-wrap.py",
+    "rex/osc7577-report.py",
+    "rex/resume.lua",
+    "rex/watch.lua",
+]
+
+[apps.skillshare]
+xdg = ["skillshare/config.yaml"]
+
+[apps.starship]
+home = [".config/starship.toml"]
+
+[apps.tmux]
+home = [".tmux.conf"]
+
+[apps.try-rs]
+xdg = ["try-rs/config.toml"]
+
+[apps.tv]
+xdg = ["television"]
+
+[apps.vim]
+home = [".vimrc"]
+
+[apps.visual-studio-code]
+home = [
+    "Library/Application Support/Code/User/keybindings.json",
+    "Library/Application Support/Code/User/settings.json",
+]
+xdg = ["Code/User/keybindings.json", "Code/User/settings.json"]
+
+[apps.yazi]
+xdg = [
+    "yazi/init.lua",
+    "yazi/keymap.toml",
+    "yazi/package.toml",
+    "yazi/theme.toml",
+    "yazi/yazi.toml",
+]
+
+[apps.zsh]
+home = [".zshenv", ".zprofile", ".zshrc"]

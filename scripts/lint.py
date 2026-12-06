@@ -1,25 +1,28 @@
-"""Inspect repository invariants without changing tracked files."""
+"""Repository static gates: repo lint, shell syntax/ShellCheck, and tracked secrets."""
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import os
 import re
+import shutil
+import stat
 import subprocess
+import sys
+import tempfile
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from .mappings import (
-    MappingError,
-    application_config_path,
-    read_application_mapping,
-    read_mapping_config,
-    selected_applications,
+from .common import (
+    REPO_ROOT,
+    ExecutableFinder,
+    canonical_mise_executable,
+    parse_tool_declaration,
 )
-from .mise import parse_tool_declaration
-from .models import Finding, LintReport, Severity
-from .render import emit_json, finding_document, render_findings
+from .sync import ManifestError, load_manifest
 
 PATH_RE = re.compile(
     r"(?P<path>"
@@ -29,27 +32,18 @@ PATH_RE = re.compile(
     r"|/opt/homebrew(?:/(?:\\ |[^\s\"'<>),;:\]\}\\])*)?"
     r"|/usr/local(?:/(?:\\ |[^\s\"'<>),;:\]\}\\])*)?"
     r"|(?:~|\$HOME|\$\{HOME\})/(?:\\ |[^\s\"'<>),;:\]\}\\])+"
-    r")",
+    r")"
 )
 URL_RE = re.compile(r"https?://\S+")
-STRUCTURED_DATA_TEXT_PARSER_RES = (
-    re.compile(
-        r"\b(?:grep|rg)\b[^\n]*(?:\.jsonl?|\.toml|\.ya?ml)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(r"\b(?:grep|rg)\b[^\n]*=[^\n]*\|\s*sed\b"),
-)
-
-SKIP_PARTS = {
+SKIP_PARTS = frozenset({
     ".git",
-    ".mypy_cache",
     ".pytest_cache",
     ".ruff_cache",
     ".venv",
     "__pycache__",
     "tests",
-}
-SKIP_SUFFIXES = {
+})
+SKIP_SUFFIXES = frozenset({
     ".md",
     ".png",
     ".jpg",
@@ -58,11 +52,9 @@ SKIP_SUFFIXES = {
     ".pdf",
     ".wasm",
     ".pyc",
-}
-# inventory/ snapshots quote live host state (Brewfile source paths, app
-# names); they are data to diff, not path references this repository maintains.
+})
 SKIP_PREFIXES = ("generated/", "inventory/")
-OPTIONAL_PATHS = {
+OPTIONAL_PATHS = frozenset({
     ("reference/.zshenv", "/usr/local/sbin"),
     ("reference/.zshrc", "/usr/local/Homebrew"),
     ("reference/.zshrc", "/usr/local/Cellar"),
@@ -71,527 +63,443 @@ OPTIONAL_PATHS = {
     ("reference/.config/rex/actions.lua", "/usr/local/bin/rex"),
     ("reference/.config/rex/actions.lua", "/usr/local/bin/zed"),
     ("reference/.config/rex/watch.lua", "/usr/local/libexec/send-brrr"),
-}
-
-
-def _located_finding(
-    severity: Severity | None,
-    code: str,
-    message: str,
-    source: Path,
-    *,
-    line: int | None = None,
-    value: str | None = None,
-) -> Finding:
-    location = f"{source}:{line}" if line is not None else str(source)
-    detail = f"{location}: {message}"
-    if value:
-        detail = f"{detail} ({value})"
-    return Finding("repository", severity, code, detail, source)
-
-
-def _is_binary(file_path: Path) -> bool:
-    try:
-        with file_path.open("rb") as stream:
-            return b"\0" in stream.read(4096)
-    except OSError:
-        return True
-
-
-def _iter_text_files(repo_root: Path, candidates: list[Path]) -> list[Path]:
-    files: list[Path] = []
-    for file_path in candidates:
-        relative = file_path.relative_to(repo_root)
-        relative_text = relative.as_posix()
-        if any(part in SKIP_PARTS for part in relative.parts):
-            continue
-        if file_path.resolve() == Path(__file__).resolve():
-            continue
-        if relative_text.startswith(SKIP_PREFIXES):
-            continue
-        if file_path.is_symlink() or not file_path.is_file():
-            continue
-        if file_path.suffix.lower() in SKIP_SUFFIXES or _is_binary(file_path):
-            continue
-        files.append(file_path)
-    return sorted(files)
+})
+HOST_BOUND_KINDS = frozenset({
+    "dotfiles_root",
+    "personal_workspace",
+    "toolchain",
+    "application",
+})
+SHELL_STARTUP_NAMES = frozenset({
+    ".zshrc",
+    ".zshenv",
+    ".zprofile",
+    ".bashrc",
+    ".bash_profile",
+})
 
 
 @dataclass(frozen=True)
 class HostBoundPath:
-    """A path in a tracked text file that only resolves on some hosts."""
-
     kind: str
     source: Path
     line: int | None
     raw: str
 
 
-HOST_BOUND_KINDS = frozenset(
-    {"dotfiles_root", "personal_workspace", "toolchain", "application"},
-)
+def _tracked_files(repo_root: Path) -> list[Path]:
+    completed = subprocess.run(
+        ["git", "-C", str(repo_root), "ls-files", "-z"],
+        check=False,
+        capture_output=True,
+    )
+    if completed.returncode != 0:
+        return sorted(
+            p
+            for p in repo_root.rglob("*")
+            if not any(part in SKIP_PARTS for part in p.relative_to(repo_root).parts)
+        )
+    return [
+        repo_root / Path(os.fsdecode(raw))
+        for raw in completed.stdout.split(b"\0")
+        if raw
+    ]
+
+
+def _is_binary(path: Path) -> bool:
+    try:
+        with path.open("rb") as stream:
+            return b"\0" in stream.read(4096)
+    except OSError:
+        return True
 
 
 def _path_kind(relative: str, raw: str) -> str:
     if (relative, raw) in OPTIONAL_PATHS:
-        return "optional_compatibility"
+        return "optional"
     if raw.startswith(("/Users/", "/home/", "/root/")):
         return "absolute_home"
     if raw.startswith(("~/dotfiles", "$HOME/dotfiles", "${HOME}/dotfiles")):
         return "dotfiles_root"
-    if raw.startswith(
-        (
-            "~/Developer/",
-            "$HOME/Developer/",
-            "${HOME}/Developer/",
-            "~/work/",
-            "$HOME/work/",
-            "${HOME}/work/",
-        ),
-    ):
-        if "{" in raw.removeprefix("${HOME}/"):
-            return "home_relative"
-        return "personal_workspace"
+    if raw.startswith((
+        "~/Developer/",
+        "$HOME/Developer/",
+        "${HOME}/Developer/",
+        "~/work/",
+        "$HOME/work/",
+        "${HOME}/work/",
+    )):
+        return (
+            "home_relative"
+            if "{" in raw.removeprefix("${HOME}/")
+            else "personal_workspace"
+        )
     if raw.startswith(("/opt/homebrew", "/usr/local")):
         return "toolchain"
     if raw.startswith("/Applications/"):
-        if "\\" in raw or "{" in raw or raw.endswith("$"):
-            return "application_pattern"
-        return "application"
+        return (
+            "application_pattern"
+            if ("\\" in raw or "{" in raw or raw.endswith("$"))
+            else "application"
+        )
     return "home_relative"
 
 
-PATH_KIND_MESSAGES = {
-    "optional_compatibility": "explicitly guarded compatibility path",
-    "dotfiles_root": "path assumes the repository at ~/dotfiles",
-    "personal_workspace": "home-relative path binds this config to a personal workspace",
-    "toolchain": "machine or architecture-specific toolchain path",
-    "application_pattern": "application path pattern used for process matching",
-    "application": "macOS application path",
-    "home_relative": "home-relative path",
-}
-
-
-def _classify_path(relative: str, source: Path, line: int | None, raw: str) -> Finding:
-    kind = _path_kind(relative, raw)
-    if kind == "absolute_home":
-        return _located_finding(
-            Severity.ERROR,
-            "path.absolute_home",
-            "replace the absolute user path with a supported home-relative form",
-            source,
-            line=line,
-            value=raw,
-        )
-    return _located_finding(
-        Severity.OK,
-        f"path.{kind}",
-        PATH_KIND_MESSAGES[kind],
-        source,
-        line=line,
-        value=raw,
-    )
+def _path_tokens(line: str) -> Iterator[str]:
+    urls = [m.span() for m in URL_RE.finditer(line)]
+    for match in PATH_RE.finditer(line):
+        if not any(a <= match.start("path") < b for a, b in urls):
+            token = match.group("path")
+            if isinstance(token, str):
+                yield token.rstrip(".,:")
 
 
 def _toml_strings(value: object) -> Iterator[str]:
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):
-        for key, item in value.items():
-            yield from _toml_strings(key)
-            yield from _toml_strings(item)
+        for k, v in value.items():
+            yield from _toml_strings(k)
+            yield from _toml_strings(v)
     elif isinstance(value, list):
         for item in value:
             yield from _toml_strings(item)
 
 
-def _path_tokens(line: str) -> Iterator[str]:
-    url_spans = [url.span() for url in URL_RE.finditer(line)]
-    for match in PATH_RE.finditer(line):
-        if not any(begin <= match.start("path") < end for begin, end in url_spans):
-            raw = match.group("path")
-            assert isinstance(raw, str)
-            yield raw.rstrip(".,:")
-
-
-def _iter_paths(
-    repo_root: Path,
-    text_files: list[Path],
-    *,
-    unreadable_toml: list[Path] | None = None,
-) -> Iterator[tuple[str, Path, int | None, str]]:
-    for file_path in text_files:
-        relative = file_path.relative_to(repo_root).as_posix()
-        if unreadable_toml is not None and file_path.suffix.lower() == ".toml":
-            try:
-                with file_path.open("rb") as stream:
-                    document = tomllib.load(stream)
-            except OSError, UnicodeError, tomllib.TOMLDecodeError:
-                unreadable_toml.append(file_path)
-                continue
-            for value in _toml_strings(document):
-                for line in value.splitlines():
-                    for raw in _path_tokens(line):
-                        yield relative, file_path, None, raw
-            continue
-        try:
-            lines = file_path.read_text(errors="replace").splitlines()
-        except OSError:
-            continue
-        for line_number, line in enumerate(lines, start=1):
-            for raw in _path_tokens(line):
-                yield relative, file_path, line_number, raw
-
-
 def host_bound_paths(
     repo_root: Path, *, reference_only: bool = False
-) -> tuple[list[HostBoundPath], list[Path]]:
-    """Return host-bound paths and TOML files that could not be parsed."""
-    if reference_only:
-        reference_dir = repo_root / "reference"
-        candidates = (
-            [path for path in reference_dir.rglob("*") if path.is_file()]
-            if reference_dir.is_dir()
-            else []
-        )
-    else:
-        candidates, _finding = _tracked_paths(repo_root, include_untracked=True)
-    unreadable_toml: list[Path] = []
-    paths = [
-        HostBoundPath(kind, file_path, line, raw)
-        for relative, file_path, line, raw in _iter_paths(
-            repo_root,
-            _iter_text_files(repo_root, candidates),
-            unreadable_toml=unreadable_toml,
-        )
-        if (kind := _path_kind(relative, raw)) in HOST_BOUND_KINDS
-    ]
-    return paths, unreadable_toml
-
-
-def _text_content_findings(repo_root: Path, text_files: list[Path]) -> list[Finding]:
-    """Scan each text file once for both path classifications and text-based parsers."""
-    path_findings: list[Finding] = []
-    parser_findings: list[Finding] = []
-    for file_path in text_files:
-        relative = file_path.relative_to(repo_root).as_posix()
+) -> list[HostBoundPath]:
+    """Return host-bound path references found in tracked files."""
+    found: list[HostBoundPath] = []
+    self_path = Path(__file__).resolve()
+    for path in _tracked_files(repo_root):
+        rel = path.relative_to(repo_root)
+        rel_posix = rel.as_posix()
+        if reference_only and not rel_posix.startswith("reference/"):
+            continue
+        if (
+            any(part in SKIP_PARTS for part in rel.parts)
+            or rel_posix.startswith(SKIP_PREFIXES)
+            or path.suffix.lower() in SKIP_SUFFIXES
+            or path.is_symlink()
+            or not path.is_file()
+            or path.resolve() == self_path
+            or _is_binary(path)
+        ):
+            continue
+        if path.suffix.lower() == ".toml":
+            try:
+                doc = tomllib.loads(path.read_text())
+            except OSError, UnicodeError, tomllib.TOMLDecodeError:
+                continue
+            for text in _toml_strings(doc):
+                for raw in _path_tokens(text):
+                    kind = _path_kind(rel_posix, raw)
+                    if kind in HOST_BOUND_KINDS:
+                        found.append(HostBoundPath(kind, path, None, raw))
+            continue
         try:
-            lines = file_path.read_text(errors="replace").splitlines()
+            text = path.read_text(errors="replace")
         except OSError:
             continue
-        for line_number, line in enumerate(lines, start=1):
+        for lineno, line in enumerate(text.splitlines(), 1):
             for raw in _path_tokens(line):
-                path_findings.append(
-                    _classify_path(relative, file_path, line_number, raw)
-                )
-            if any(pattern.search(line) for pattern in STRUCTURED_DATA_TEXT_PARSER_RES):
-                parser_findings.append(
-                    _located_finding(
-                        Severity.ERROR,
-                        "repository.structured_data_text_parser",
-                        "use a JSON, TOML, or YAML parser instead of text matching",
-                        file_path,
-                        line=line_number,
-                    ),
-                )
-    if not parser_findings:
-        parser_findings.append(
-            _located_finding(
-                Severity.OK,
-                "repository.structured_data_parsers",
-                "no text-based JSON, TOML, or YAML parser detected",
-                repo_root,
-            ),
-        )
-    path_findings.extend(parser_findings)
-    return path_findings
+                kind = _path_kind(rel_posix, raw)
+                if kind in HOST_BOUND_KINDS:
+                    found.append(HostBoundPath(kind, path, lineno, raw))
+    return found
 
 
-def _mackup_findings(repo_root: Path, tracked_paths: set[Path]) -> list[Finding]:
-    config_path = repo_root / "mackup/mackup.cfg"
-    if not config_path.is_file():
-        return [
-            _located_finding(
-                Severity.ERROR,
-                "mackup.config_missing",
-                "Mackup config is missing",
-                config_path,
-            ),
-        ]
-    try:
-        applications = selected_applications(read_mapping_config(config_path))
-    except MappingError as error:
-        return [
-            _located_finding(
-                Severity.ERROR, "mackup.config_invalid", str(error), config_path
-            )
-        ]
+def lint_repo(repo_root: Path) -> list[str]:
+    """Return repository lint errors (empty list means clean)."""
+    errors: list[str] = []
+    self_path = Path(__file__).resolve()
+    tracked = _tracked_files(repo_root)
 
-    tracked_and_ancestors: set[Path] = set()
-    for tracked in tracked_paths:
-        tracked_and_ancestors.add(tracked)
-        tracked_and_ancestors.update(tracked.parents)
-
-    def reference_exists(candidate: Path) -> bool:
-        if not tracked_paths:
-            return candidate.exists()
-        return candidate in tracked_and_ancestors
-
-    findings: list[Finding] = []
-    applications_dir = repo_root / "mackup/applications"
-    if applications_dir.is_dir():
-        selected = set(applications)
-        for mapping_path in sorted(applications_dir.glob("*.cfg")):
-            if mapping_path.stem not in selected:
-                findings.append(
-                    _located_finding(
-                        Severity.ERROR,
-                        "mackup.mapping_unused",
-                        "mapping is not selected in applications_to_sync;"
-                        " adopt the application or delete the mapping",
-                        mapping_path,
-                    ),
-                )
-    for application in applications:
-        try:
-            app_path = application_config_path(applications_dir, application)
-        except MappingError as error:
-            findings.append(
-                _located_finding(
-                    Severity.ERROR, "mackup.config_invalid", str(error), config_path
-                )
-            )
+    for path in tracked:
+        rel = path.relative_to(repo_root)
+        rel_posix = rel.as_posix()
+        if any(part in SKIP_PARTS for part in rel.parts):
             continue
-        if not app_path.is_file():
-            findings.append(
-                _located_finding(
-                    Severity.ERROR,
-                    "mackup.application_missing",
-                    f"selected application {application} has no mapping",
-                    app_path,
-                ),
-            )
+        if "private" in path.name.lower() and ".tpl." not in path.name.lower():
+            errors.append(f"{rel_posix}: materialized private file must not be tracked")
+        if path.is_symlink():
+            if not path.exists():
+                errors.append(f"{rel_posix}: broken symlink")
             continue
-        try:
-            mapping = read_application_mapping(app_path)
-        except MappingError as error:
-            findings.append(
-                _located_finding(
-                    Severity.ERROR, "mackup.mapping_invalid", str(error), app_path
-                )
-            )
-            continue
-        reference = repo_root / "reference"
-        candidates = [reference / item for item in mapping.home_paths]
-        candidates.extend(reference / ".config" / item for item in mapping.xdg_paths)
-        optional_candidates = {reference / item for item in mapping.optional_paths}
-        candidate_set = set(candidates)
-        for candidate in sorted(optional_candidates - candidate_set):
-            findings.append(
-                _located_finding(
-                    Severity.ERROR,
-                    "mackup.optional_reference_unmapped",
-                    f"selected application {application} marks an unmapped candidate optional",
-                    candidate,
-                ),
-            )
-        missing_candidates = [
-            candidate for candidate in candidates if not reference_exists(candidate)
-        ]
-        for candidate in (
-            candidate
-            for candidate in missing_candidates
-            if candidate not in optional_candidates
+        if (
+            rel_posix.startswith(SKIP_PREFIXES)
+            or path.suffix.lower() in SKIP_SUFFIXES
+            or not path.is_file()
+            or path.resolve() == self_path
+            or _is_binary(path)
         ):
-            findings.append(
-                _located_finding(
-                    Severity.ERROR,
-                    "mackup.reference_missing",
-                    f"selected application {application} maps missing reference data",
-                    candidate,
-                ),
+            continue
+        try:
+            text = path.read_text(errors="replace")
+        except OSError as error:
+            errors.append(f"{rel_posix}: unreadable ({error})")
+            continue
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for raw in _path_tokens(line):
+                if _path_kind(rel_posix, raw) == "absolute_home":
+                    errors.append(
+                        f"{rel_posix}:{lineno}: forbidden absolute home path ({raw})"
+                    )
+
+    # Validate manifest.toml
+    try:
+        mappings = load_manifest(repo_root)
+        ref_root = repo_root / "reference"
+        for mapping in mappings.values():
+            has_any = any(
+                (ref_root / p).exists() or (ref_root / p).is_symlink()
+                for p in mapping.home_paths
+            ) or any(
+                (ref_root / ".config" / p).exists()
+                or (ref_root / ".config" / p).is_symlink()
+                for p in mapping.xdg_paths
             )
-        if candidates and len(missing_candidates) == len(candidates):
-            findings.append(
-                _located_finding(
-                    Severity.ERROR,
-                    "mackup.application_empty",
-                    f"selected application {application} has no reference data",
-                    app_path,
-                ),
+            if not has_any:
+                errors.append(
+                    f"manifest.toml [apps.{mapping.name}]: no reference path exists"
+                )
+    except ManifestError as error:
+        errors.append(str(error))
+
+    # Validate global mise config has no duplicate backend identities
+    mise_cfg = repo_root / "reference/.config/mise/config.toml"
+    if mise_cfg.is_file():
+        try:
+            tools, aliases = parse_tool_declaration(mise_cfg, required=True)
+            seen_backends: dict[str, str] = {}
+            for alias, backend in aliases.items():
+                if prev := seen_backends.get(backend):
+                    errors.append(
+                        f"reference/.config/mise/config.toml: duplicate backend {backend} ({prev}, {alias})"
+                    )
+                seen_backends[backend] = alias
+            for tool in tools:
+                if (alias := seen_backends.get(tool)) and alias in tools:
+                    errors.append(
+                        f"reference/.config/mise/config.toml: both alias {alias} and backend {tool} declared"
+                    )
+        except ValueError as error:
+            errors.append(str(error))
+    return errors
+
+
+def shell_dialect(path: Path, first_two_lines: str) -> str | None:
+    suffix = path.suffix.lower()
+    if suffix == ".zsh" or path.name in {".zshrc", ".zshenv", ".zprofile"}:
+        return "zsh"
+    if suffix in {".bash", ".sh"} or path.name in {".bashrc", ".bash_profile"}:
+        return "bash"
+    lines = first_two_lines.splitlines()
+    first = lines[0] if lines else ""
+    if not first.startswith("#!"):
+        return None
+    if len(lines) >= 2 and lines[1].lstrip().startswith(('""":', "''':")):
+        return None
+    if "python" in first or "uv " in first:
+        return None
+    if "zsh" in first:
+        return "zsh"
+    if "bash" in first:
+        return "bash"
+    if first.endswith("/sh") or " sh" in first:
+        return "sh"
+    return None
+
+
+def _check_one_shell(
+    path: Path, dialect: str, zsh: str | None, bash: str | None, shellcheck: str | None
+) -> list[str]:
+    issues: list[str] = []
+    if dialect == "zsh":
+        if zsh:
+            r = subprocess.run(
+                [zsh, "-n", str(path)], check=False, capture_output=True, text=True
             )
-    if not findings:
-        findings.append(
-            _located_finding(
-                Severity.OK,
-                "mackup.mapping_ready",
-                f"{len(applications)} selected applications have reference data",
-                config_path,
-            ),
+            if r.returncode != 0:
+                issues.append(f"zsh -n {path}: {(r.stderr or r.stdout).strip()}")
+        return issues
+    if bash and dialect in {"bash", "sh"}:
+        r = subprocess.run(
+            [bash, "-n", str(path)], check=False, capture_output=True, text=True
         )
-    return findings
+        if r.returncode != 0:
+            issues.append(f"bash -n {path}: {(r.stderr or r.stdout).strip()}")
+    if shellcheck:
+        r = subprocess.run(
+            [shellcheck, "-s", dialect, "-S", "warning", str(path)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode != 0:
+            issues.append(f"shellcheck {path}:\n{(r.stdout or r.stderr).strip()}")
+    return issues
 
 
-def _tracked_paths(
-    repo_root: Path, *, include_untracked: bool = False
-) -> tuple[list[Path], Finding | None]:
-    command = ["git", "-C", str(repo_root), "ls-files", "-z"]
-    if include_untracked:
-        command.extend(("--cached", "--others", "--exclude-standard"))
+def lint_shell(
+    repo_root: Path, *, executable_finder: ExecutableFinder = shutil.which
+) -> list[str]:
+    """Run zsh -n, bash -n, and shellcheck across all tracked shell files."""
+    bash = executable_finder("bash")
+    zsh = executable_finder("zsh")
+    shellcheck = executable_finder("shellcheck")
+    if bash is None or shellcheck is None:
+        missing = [
+            n for n, v in (("bash", bash), ("shellcheck", shellcheck)) if v is None
+        ]
+        raise RuntimeError(f"missing required shell lint tool(s): {', '.join(missing)}")
+
+    targets: list[tuple[Path, str]] = []
+    for path in _tracked_files(repo_root):
+        rel = path.relative_to(repo_root)
+        if (
+            any(part in SKIP_PARTS for part in rel.parts)
+            or rel.as_posix().startswith(SKIP_PREFIXES)
+            or path.is_symlink()
+            or not path.is_file()
+        ):
+            continue
+        try:
+            with path.open(errors="replace") as handle:
+                head = handle.readline() + handle.readline()
+        except OSError:
+            continue
+        if dialect := shell_dialect(path, head):
+            targets.append((path, dialect))
+
+    errors: list[str] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        for issues in pool.map(
+            lambda item: _check_one_shell(item[0], item[1], zsh, bash, shellcheck),
+            targets,
+        ):
+            errors.extend(issues)
+    return errors
+
+
+def _resolve_gitleaks() -> str:
+    mise = canonical_mise_executable(Path.home()) or shutil.which("mise")
+    if mise is None:
+        raise RuntimeError("mise is required to resolve gitleaks")
+    try:
+        r = subprocess.run(
+            [mise, "which", "gitleaks"],
+            cwd=REPO_ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"failed to resolve gitleaks via mise: {error}") from error
+    if r.returncode == 0 and (path := r.stdout.strip()):
+        return path
+    raise RuntimeError(
+        f"gitleaks is not installed via mise ({(r.stderr or r.stdout).strip()})"
+    )
+
+
+def _safe_tracked_regular_files(repo_root: Path) -> list[Path]:
+    """List git-tracked files whose ancestors are real dirs and leaf is a real file."""
     completed = subprocess.run(
-        command,
-        check=False,
+        ["git", "-C", str(repo_root), "ls-files", "-z"],
+        check=True,
         capture_output=True,
     )
-    if completed.returncode == 0:
-        return (
-            [
-                repo_root / item.decode()
-                for item in completed.stdout.split(b"\0")
-                if item
-            ],
-            None,
-        )
-    detail = completed.stderr.decode(errors="replace").strip()
-    if "not a git repository" in detail.lower():
-        if include_untracked:
-            return list(repo_root.rglob("*")), None
-        return [], None
-    return (
-        [],
-        _located_finding(
-            Severity.ERROR,
-            "repository.tracked_files_unavailable",
-            "git ls-files failed" + (f": {detail}" if detail else ""),
-            repo_root,
-        ),
-    )
-
-
-def _tracked_file_findings(repo_root: Path, tracked_paths: list[Path]) -> list[Finding]:
-    findings: list[Finding] = []
-    for file_path in tracked_paths:
-        if not file_path.exists():
+    valid: list[Path] = []
+    for raw in completed.stdout.split(b"\0"):
+        if not raw:
             continue
-        relative = file_path.relative_to(repo_root).as_posix()
-        basename = file_path.name.lower()
-        if (
-            "private" in basename
-            and ".tpl." not in basename
-            and ".template." not in basename
-        ):
-            findings.append(
-                _located_finding(
-                    Severity.ERROR,
-                    "repository.private_tracked",
-                    "materialized private file must not be tracked",
-                    file_path,
-                ),
-            )
-        if relative.startswith("generated/"):
-            findings.append(
-                _located_finding(
-                    Severity.ERROR,
-                    "repository.generated_tracked",
-                    "generated/ output must not be tracked; mise run generate rewrites it",
-                    file_path,
-                ),
-            )
-    return findings
+        rel = Path(os.fsdecode(raw))
+        if rel.is_absolute() or ".." in rel.parts:
+            continue
+        current = repo_root
+        ok = True
+        parts = rel.parts
+        for idx, part in enumerate(parts):
+            current /= part
+            try:
+                st = current.lstat()
+            except FileNotFoundError, NotADirectoryError:
+                ok = False
+                break
+            is_leaf = idx == len(parts) - 1
+            if is_leaf:
+                if not stat.S_ISREG(st.st_mode):
+                    ok = False
+                    break
+            elif not stat.S_ISDIR(st.st_mode):
+                ok = False
+                break
+        if ok:
+            valid.append(rel)
+    return valid
 
 
-def _mise_alias_findings(repo_root: Path) -> list[Finding]:
-    config_path = repo_root / "reference/.config/mise/config.toml"
-    if not config_path.is_file():
-        return []
-    try:
-        tools, aliases = parse_tool_declaration(config_path, required=True)
-    except ValueError as error:
-        return [
-            _located_finding(
-                Severity.ERROR,
-                "mise.config_invalid",
-                f"shared mise config is unreadable or invalid: {error}",
-                config_path,
-            ),
-        ]
-
-    findings = [
-        _located_finding(
-            Severity.ERROR,
-            "mise.alias_duplicate_identity",
-            f"declare {alias}, not both {alias} and its backend identity {backend}",
-            config_path,
+def scan_secrets(repo_root: Path) -> tuple[int, str]:
+    """Scan all tracked working-tree files with gitleaks dir in an isolated temp dir."""
+    gitleaks = _resolve_gitleaks()
+    tracked = _safe_tracked_regular_files(repo_root)
+    with tempfile.TemporaryDirectory(prefix="dotfiles-secrets-") as temp_dir:
+        temp_root = Path(temp_dir)
+        for rel in tracked:
+            src = repo_root / rel
+            dst = temp_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        cmd = [gitleaks, "dir", "--no-banner", "--redact", "--verbose", "."]
+        config = repo_root / ".gitleaks.toml"
+        if config.is_file():
+            cmd.extend(["--config", str(config)])
+        completed = subprocess.run(
+            cmd,
+            cwd=temp_dir,
+            check=False,
+            capture_output=True,
+            text=True,
         )
-        for alias, backend in aliases.items()
-        if alias in tools and backend in tools
-    ]
-    if findings:
-        return findings
-    return [
-        _located_finding(
-            Severity.OK,
-            "mise.alias_identities_unique",
-            "shared mise tools use one identity per alias",
-            config_path,
-        ),
-    ]
-
-
-def _symlink_findings(tracked_paths: list[Path]) -> list[Finding]:
-    return [
-        _located_finding(
-            Severity.ERROR,
-            "repository.dangling_symlink",
-            "tracked symlink target does not exist",
-            file_path,
-        )
-        for file_path in tracked_paths
-        if file_path.is_symlink() and not file_path.exists()
-    ]
-
-
-def inspect_repository(repo_root: Path) -> LintReport:
-    """Return repository path, mapping, and symlink invariants."""
-    tracked_paths, tracked_finding = _tracked_paths(repo_root)
-    candidates, candidate_finding = _tracked_paths(repo_root, include_untracked=True)
-    text_files = _iter_text_files(repo_root, candidates)
-    findings = _text_content_findings(repo_root, text_files)
-    if finding := tracked_finding or candidate_finding:
-        findings.append(finding)
-    findings.extend(_mackup_findings(repo_root, set(tracked_paths)))
-    findings.extend(_symlink_findings(tracked_paths))
-    findings.extend(_tracked_file_findings(repo_root, tracked_paths))
-    findings.extend(_mise_alias_findings(repo_root))
-    return LintReport(schema_version=1, findings=tuple(findings))
+        output = (completed.stdout + completed.stderr).strip()
+        return completed.returncode, output
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Inspect repository invariants.")
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        dest="as_json",
-        help="emit the report as JSON on stdout",
+    parser = argparse.ArgumentParser(
+        description="Repository lint, shell, and secret gates."
     )
-    parser.add_argument(
-        "--strict",
-        action="store_true",
-        help="treat warn findings as failures",
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser(
+        "repo", help="Check paths, private files, symlinks, manifest, and mise aliases."
     )
-    parser.add_argument(
-        "--include-ok",
-        action="store_true",
-        help="also list ok findings (default: warn, error, and skipped only)",
+    sub.add_parser(
+        "shell", help="Check shell scripts with zsh -n, bash -n, and shellcheck."
     )
+    sub.add_parser("secrets", help="Scan tracked working-tree files with gitleaks.")
     args = parser.parse_args(argv)
-    repo_root = Path(__file__).resolve().parents[1]
-    report = inspect_repository(repo_root)
-    if args.as_json:
-        emit_json(finding_document(report, operation="lint", strict=args.strict))
-    else:
-        render_findings(report, include_ok=args.include_ok)
-    return 0 if report.is_ok(strict=args.strict) else 1
+
+    try:
+        if args.command == "repo":
+            errors = lint_repo(REPO_ROOT)
+            for msg in errors:
+                print(f"ERROR   {msg}", file=sys.stderr)
+            return 1 if errors else 0
+        if args.command == "shell":
+            errors = lint_shell(REPO_ROOT)
+            for msg in errors:
+                print(f"ERROR   {msg}", file=sys.stderr)
+            return 1 if errors else 0
+        rc, output = scan_secrets(REPO_ROOT)
+        if output:
+            print(output, file=sys.stderr if rc != 0 else sys.stdout)
+        return rc
+    except RuntimeError as error:
+        print(f"ERROR   {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

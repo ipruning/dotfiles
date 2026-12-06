@@ -1,763 +1,566 @@
-"""Regenerate the generated/ shell state owned by this repository."""
+"""Generate shell init functions, completions, and pinned Zsh plugins into generated/."""
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
-import threading
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass
 from pathlib import Path
 
-from .generate_commands import (
-    atomic_install,
-    bake_starship_continuation,
-    checkout_revision,
-    command_failure_reason,
-    emit_command_output,
-    guarded_activation,
-    inspect_plugin,
-    read_revision,
-    run_command,
-    timeout_reason,
-)
-from .generate_models import (
-    GenerateAction,
-    GenerateReport,
-    GenerateResult,
-    GenerateSpec,
-    StepCallback,
-)
-from .generate_render import (
-    announce_generate_step,
-    generate_document,
-    generate_next_commands,
-    render_generate,
-)
-from .generate_specs import (
-    COMPLETION_SPECS,
-    FUNCTION_SPECS,
-    OWNED_GENERATED_DIRECTORIES,
-    PLUGIN_SPECS,
-)
-from .host_policy import HostPolicyError, mutation_allowed, require_mutation_allowed
-from .mise import (
-    canonical_mise_environment,
+from .common import (
+    REPO_ROOT,
+    ExecutableFinder,
+    HostPolicyError,
+    atomic_write_bytes,
     canonical_mise_executable,
-    canonical_mise_path,
+    require_mutation_allowed,
+    run_process_group,
 )
-from .models import ExecutableFinder, Status
-from .render import emit_error, emit_json
-
-__all__ = [
-    "COMPLETION_SPECS",
-    "FUNCTION_SPECS",
-    "OWNED_GENERATED_DIRECTORIES",
-    "PLUGIN_SPECS",
-    "GenerateAction",
-    "GenerateReport",
-    "GenerateResult",
-    "GenerateSpec",
-    "StepCallback",
-    "execute_generate",
-    "generate_next_commands",
-    "plan_generate",
-    "render_generate",
-    "shim_aware_finder",
-]
 
 
-def _symlinked_generated_directory(generated_root: Path) -> Path | None:
-    for directory in (
-        generated_root,
-        *(generated_root / name for name in OWNED_GENERATED_DIRECTORIES),
-    ):
-        if directory.is_symlink():
-            return directory
-    return None
+@dataclass(frozen=True)
+class GenerateSpec:
+    name: str
+    tool: str
+    command: tuple[str, ...]
+    target: Path | None = None
+    timeout_seconds: int = 60
+    environment: tuple[tuple[str, str], ...] = ()
+    revision: str | None = None
+    entrypoint: str | None = None
+    url: str | None = None
 
 
-def _symlinked_directory_reason(directory: Path) -> str:
-    return (
-        f"generated directory is a symlink ({directory.readlink()}); "
-        "remove it before refreshing"
+FUNCTION_SPECS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
+    ("function.starship", "starship", ("starship", "init", "zsh"), "_starship.zsh"),
+    (
+        "function.atuin",
+        "atuin",
+        ("atuin", "init", "zsh", "--disable-up-arrow"),
+        "_atuin.zsh",
+    ),
+    (
+        "function.zoxide",
+        "zoxide",
+        ("zoxide", "init", "zsh", "--cmd", "j"),
+        "_zoxide.zsh",
+    ),
+    ("function.tv", "tv", ("tv", "init", "zsh"), "_tv.zsh"),
+    ("function.try-rs", "try-rs", ("try-rs", "--setup-stdout", "zsh"), "_try-rs.zsh"),
+    (
+        "function.starship-bash",
+        "starship",
+        ("starship", "init", "bash", "--print-full-init"),
+        "_starship.bash",
+    ),
+    (
+        "function.atuin-bash",
+        "atuin",
+        ("atuin", "init", "bash", "--disable-up-arrow"),
+        "_atuin.bash",
+    ),
+    (
+        "function.zoxide-bash",
+        "zoxide",
+        ("zoxide", "init", "bash", "--cmd", "j"),
+        "_zoxide.bash",
+    ),
+    ("function.mise-bash", "mise", ("mise", "activate", "bash"), "_mise.bash"),
+    ("function.mise-nu", "mise", ("mise", "activate", "nu"), "_mise.nu"),
+    ("function.zoxide-nu", "zoxide", ("zoxide", "init", "nushell"), "_zoxide.nu"),
+)
+
+COMPLETION_SPECS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
+    ("completion.codex", "codex", ("codex", "completion", "zsh"), "_codex"),
+    ("completion.hunk", "hunk", ("hunk", "completion", "zsh"), "_hunk"),
+    ("completion.lazygit", "lazygit", ("lazygit", "completion", "zsh"), "_lazygit"),
+    ("completion.linear", "linear", ("linear", "completions", "zsh"), "_linear"),
+    ("completion.mise", "mise", ("mise", "completion", "zsh"), "_mise"),
+    ("completion.op", "op", ("op", "completion", "zsh"), "_op"),
+    ("completion.rumdl", "rumdl", ("rumdl", "completions", "zsh"), "_rumdl"),
+    ("completion.uv", "uv", ("uv", "generate-shell-completion", "zsh"), "_uv"),
+)
+
+PLUGIN_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "fzf-tab",
+        "https://github.com/Aloxaf/fzf-tab",
+        "24105b15714bfec37989ed5c5b6e60f572253019",
+        "fzf-tab.plugin.zsh",
+    ),
+    (
+        "zsh-autosuggestions",
+        "https://github.com/zsh-users/zsh-autosuggestions",
+        "85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5",
+        "zsh-autosuggestions.zsh",
+    ),
+    (
+        "fast-syntax-highlighting",
+        "https://github.com/zdharma-continuum/fast-syntax-highlighting",
+        "4672ad5dd9ad68a7effc1476d65afb7c584ce2b3",
+        "fast-syntax-highlighting.plugin.zsh",
+    ),
+)
+
+_BAKED_MISE_PATH = re.compile(
+    r"(export (PATH|__MISE_ORIG_PATH)='|\s*\$env\.(PATH|__MISE_ORIG_PATH) = \(?r#')"
+)
+_STARSHIP_BINARY = re.compile(r"(/[^\s'\"()]+/starship)'? (?:prompt|time)\b")
+_STARSHIP_CONTINUATION = re.compile(
+    r'^(?P<var>PROMPT2|PS2)="\$\(\'?(?P<bin>/[^\s\'"()]+/starship)\'? prompt --continuation\)"$',
+    re.MULTILINE,
+)
+
+
+def _zsh_literal(value: str) -> str:
+    escaped = "".join(
+        "\\\\"
+        if c == "\\"
+        else "\\'"
+        if c == "'"
+        else f"\\x{ord(c):02x}"
+        if ord(c) < 0x20 or ord(c) == 0x7F
+        else c
+        for c in value
     )
-
-
-def _mise_shims_dir(home: Path | None = None) -> Path:
-    data_dir = os.environ.get("MISE_DATA_DIR")
-    base = Path(data_dir) if data_dir else (home or Path.home()) / ".local/share/mise"
-    return base / "shims"
+    return f"$'{escaped}'"
 
 
 def shim_aware_finder(
-    executable_finder: ExecutableFinder,
-    *,
-    home: Path | None = None,
+    executable_finder: ExecutableFinder = shutil.which, *, home: Path | None = None
 ) -> ExecutableFinder:
-    """Resolve tools from PATH while rejecting stale mise shims."""
-    shims_dir = _mise_shims_dir(home)
-    shim_health: dict[str, bool] = {}
-    lock = threading.Lock()
-    bin_paths_loaded = False
-    bin_paths: tuple[Path, ...] | None = None
+    """Resolve mise shims to their direct install binary via one `mise bin-paths` call."""
+    base = Path(
+        os.environ.get("MISE_DATA_DIR") or (home or Path.home()) / ".local/share/mise"
+    )
+    shims_dir = (base / "shims").resolve()
+    bin_paths: list[Path] | None = None
+    cache: dict[str, str | None] = {}
 
-    def resolve_mise() -> str | None:
-        if home is not None and executable_finder is shutil.which:
-            return canonical_mise_executable(home)
-        return executable_finder("mise")
-
-    def load_bin_paths(mise_executable: str) -> tuple[Path, ...] | None:
-        nonlocal bin_paths_loaded, bin_paths
-        if bin_paths_loaded:
+    def _load_bin_paths() -> list[Path]:
+        nonlocal bin_paths
+        if bin_paths is not None:
             return bin_paths
-        bin_paths_loaded = True
-        env = canonical_mise_environment(home) if home is not None else None
+        mise = executable_finder("mise")
+        if mise is None:
+            bin_paths = []
+            return bin_paths
         try:
-            completed = subprocess.run(
-                (mise_executable, "bin-paths"),
+            r = subprocess.run(
+                [mise, "bin-paths"],
                 check=False,
-                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
-                env=env,
-                timeout=30,
+                timeout=10,
+            )
+            bin_paths = (
+                [Path(ln.strip()) for ln in r.stdout.splitlines() if ln.strip()]
+                if r.returncode == 0
+                else []
             )
         except OSError, subprocess.TimeoutExpired:
-            return None
-        if completed.returncode != 0:
-            return None
-        parsed = tuple(
-            Path(line.strip()) for line in completed.stdout.splitlines() if line.strip()
-        )
-        if parsed:
-            bin_paths = parsed
+            bin_paths = []
         return bin_paths
 
-    def shim_is_healthy(tool: str) -> bool:
-        with lock:
-            cached = shim_health.get(tool)
-            if cached is not None:
-                return cached
-            mise_executable = resolve_mise()
-            healthy = False
-            if mise_executable:
-                paths = load_bin_paths(mise_executable)
-                if paths is not None:
-                    healthy = any(
-                        (directory / tool).is_file()
-                        and os.access(directory / tool, os.X_OK)
-                        for directory in paths
-                    )
-                else:
-                    env = canonical_mise_environment(home) if home is not None else None
-                    try:
-                        completed = subprocess.run(
-                            (mise_executable, "which", tool),
-                            check=False,
-                            stdin=subprocess.DEVNULL,
-                            capture_output=True,
-                            env=env,
-                            timeout=30,
-                        )
-                        healthy = completed.returncode == 0
-                    except OSError, subprocess.TimeoutExpired:
-                        healthy = False
-            shim_health[tool] = healthy
-            return healthy
-
     def find(tool: str) -> str | None:
+        if tool in cache:
+            return cache[tool]
         found = executable_finder(tool)
-        if found and Path(found).parent == shims_dir and not shim_is_healthy(tool):
-            found = None
-            if executable_finder is shutil.which:
-                search_path = os.pathsep.join(
-                    directory
-                    for directory in os.get_exec_path()
-                    if Path(directory).absolute() != shims_dir.absolute()
-                )
-                found = shutil.which(tool, path=search_path)
-        if found:
-            return found
-        return None
+        if found is None:
+            cache[tool] = None
+            return None
+        path = Path(found)
+        try:
+            in_shims = path.parent.resolve() == shims_dir
+        except OSError:
+            in_shims = False
+        if in_shims:
+            for directory in _load_bin_paths():
+                candidate = directory / tool
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    cache[tool] = str(candidate)
+                    return cache[tool]
+        cache[tool] = found
+        return found
 
     return find
 
 
-def _generator_result(
-    spec: GenerateSpec,
-    *,
-    executable_finder: ExecutableFinder,
-) -> GenerateResult:
-    assert spec.tool is not None
-    assert spec.target is not None
-    if executable := executable_finder(spec.tool):
-        spec = replace(spec, command=(executable, *spec.command[1:]))
-        return GenerateResult(spec, Status.PLANNED, GenerateAction.GENERATE)
-    if spec.target.exists() or spec.target.is_symlink():
-        return GenerateResult(
-            spec,
-            Status.PLANNED,
-            GenerateAction.REMOVE,
-            f"{spec.tool} is not available; remove stale owned output",
+def bake_starship_continuation(spec: GenerateSpec, output: str, home: Path) -> str:
+    """Replace per-start `starship prompt --continuation` with its baked literal."""
+    if spec.name not in {"function.starship", "function.starship-bash"} or not (
+        match := _STARSHIP_CONTINUATION.search(output)
+    ):
+        return output
+    env = os.environ.copy()
+    env["HOME"] = str(home)
+    env.update(dict(spec.environment))
+    if env.get("TERM", "dumb") == "dumb":
+        env["TERM"] = "xterm-256color"
+    completed = run_process_group(
+        (match.group("bin"), "prompt", "--continuation"),
+        cwd=home,
+        env=env,
+        timeout_seconds=spec.timeout_seconds,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"starship --continuation failed: {completed.stderr.strip()}"
         )
-    return GenerateResult(
-        spec,
-        Status.SKIPPED,
-        GenerateAction.GENERATE,
-        f"{spec.tool} is not available on PATH",
+    return (
+        output[: match.start()]
+        + f"{match.group('var')}={_zsh_literal(completed.stdout)}"
+        + output[match.end() :]
     )
 
 
-def plan_generate(
+def guarded_activation(spec: GenerateSpec, output: str) -> str:
+    """Rewrite generated shell integrations to bypass mise shims and stale baked PATH."""
+    if (
+        spec.name in {"function.atuin", "function.atuin-bash"}
+        and "atuin history " in output
+    ):
+        output = output.replace(
+            "__atuin_search_cmd() {\n",
+            '__atuin_search_cmd() {\n    local PATH="$PATH"\n    _dotfiles_atuin_path\n',
+        )
+        rewritten = (
+            output
+            .replace("atuin history ", "_dotfiles_atuin history ")
+            .replace("atuin search --cmd-only ", "_dotfiles_atuin search --cmd-only ")
+            .replace("atuin __internal ", "_dotfiles_atuin __internal ")
+            .replace("atuin threads ", "_dotfiles_atuin threads ")
+            .replace("$(atuin uuid)", "$(_dotfiles_atuin uuid)")
+        )
+        if spec.name == "function.atuin":
+            rewritten = rewritten.replace(
+                "PATH='$PATH' ATUIN_SESSION=", "PATH=${(qq)PATH} ATUIN_SESSION="
+            )
+        else:
+            rewritten = rewritten.replace(
+                "ATUIN_QUERY=$READLINE_LINE atuin search ",
+                "ATUIN_QUERY=$READLINE_LINE _dotfiles_atuin search ",
+            )
+        return (
+            """\
+_dotfiles_atuin_path() {
+  local data_dir=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
+  local bin="$data_dir/installs/cargo-https-github-com-ipruning-atuin/global/bin"
+  if [[ ${DOTFILES_ATUIN_USE_SHIM:-0} != 1 && $bin == /* && -x $bin/atuin ]]; then
+    PATH="$bin:$PATH"
+  fi
+}
+_dotfiles_atuin() {
+  local data_dir=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
+  local bin="$data_dir/installs/cargo-https-github-com-ipruning-atuin/global/bin/atuin"
+  if [[ ${DOTFILES_ATUIN_USE_SHIM:-0} != 1 && $bin == /* && -x $bin ]]; then
+    "$bin" "$@"
+    return
+  fi
+  command atuin "$@"
+}
+"""
+            + rewritten
+        )
+
+    if (
+        spec.name in {"function.zoxide", "function.zoxide-bash"}
+        and "\\command zoxide " in output
+    ):
+        return """\
+_dotfiles_zoxide() {
+  local data_dir=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
+  local bin="$data_dir/installs/zoxide/global/zoxide"
+  if [[ ${DOTFILES_ZOXIDE_USE_SHIM:-0} != 1 && $bin == /* && -x $bin ]]; then
+    "$bin" "$@"
+    return
+  fi
+  \\command zoxide "$@"
+}
+""" + output.replace("\\command zoxide ", "_dotfiles_zoxide ")
+
+    if spec.tool == "starship" and (binary := _STARSHIP_BINARY.search(output)):
+        return f"if [ ! -x {shlex.quote(binary[1])} ]; then return 1; fi\n" + output
+
+    if spec.tool == "mise" and spec.name.startswith("function."):
+        executable = spec.command[0]
+        output = "".join(
+            line
+            for line in output.splitlines(keepends=True)
+            if not _BAKED_MISE_PATH.match(line)
+        )
+        if spec.name == "function.mise-nu":
+            guard = (
+                f"if not ({json.dumps(executable, ensure_ascii=False)} | path exists) {{ return }}\n"
+                'if "__MISE_ORIG_PATH" not-in $env { '
+                "$env.__MISE_ORIG_PATH = ($env.PATH | str join (char esep)) }\n"
+            )
+        else:
+            guard = f"if [ ! -x {shlex.quote(executable)} ]; then return 1; fi\n"
+        return guard + output
+
+    return output
+
+
+def _command_env(spec: GenerateSpec, home: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    env["HOME"] = str(home)
+    env.update(dict(spec.environment))
+    if spec.tool == "mise" and spec.name.startswith("function."):
+        for var in (
+            "__MISE_DIFF",
+            "__MISE_SESSION",
+            "__MISE_ORIG_PATH",
+            "MISE_SHELL",
+            "__MISE_ZSH_PRECMD_RUN",
+        ):
+            env.pop(var, None)
+        env["__MISE_ORIG_PATH"] = ""
+    return env
+
+
+def _validate_plugin_dir(target: Path) -> str | None:
+    if target.is_symlink():
+        return f"plugin target is a symlink: {target}"
+    if not target.exists():
+        return None
+    if not target.is_dir():
+        return f"plugin target is not a directory: {target}"
+    git_dir = target / ".git"
+    if git_dir.is_symlink():
+        return f"plugin Git metadata is a symlink: {git_dir}"
+    if not git_dir.is_dir():
+        return f"plugin directory is not a Git checkout: {target}"
+    return None
+
+
+def _sync_plugin(spec: GenerateSpec, home: Path, *, network: bool, apply: bool) -> str:
+    assert (
+        spec.target is not None and spec.revision is not None and spec.url is not None
+    )
+    if error := _validate_plugin_dir(spec.target):
+        raise RuntimeError(error)
+    if spec.target.exists():
+        st = run_process_group(
+            (
+                "git",
+                "-C",
+                str(spec.target),
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=no",
+            ),
+            cwd=home,
+            timeout_seconds=30,
+        )
+        if st.returncode != 0:
+            raise RuntimeError(f"git status failed: {st.stderr.strip()}")
+        if st.stdout.strip():
+            raise RuntimeError(f"plugin has local tracked edits: {spec.target}")
+        head = run_process_group(
+            ("git", "-C", str(spec.target), "rev-parse", "HEAD"),
+            cwd=home,
+            timeout_seconds=30,
+        ).stdout.strip()
+        if head == spec.revision and (
+            spec.entrypoint is None or (spec.target / spec.entrypoint).is_file()
+        ):
+            return f"UNCHANGED {spec.name}"
+        if not network:
+            return f"SKIPPED {spec.name} (offline)"
+        if not apply:
+            return f"PLANNED update {spec.name} -> {spec.revision[:10]}"
+        for cmd in (
+            (
+                "git",
+                "-C",
+                str(spec.target),
+                "fetch",
+                "--depth=1",
+                "origin",
+                spec.revision,
+            ),
+            ("git", "-C", str(spec.target), "checkout", "--detach", spec.revision),
+        ):
+            r = run_process_group(cmd, cwd=home, timeout_seconds=spec.timeout_seconds)
+            if r.returncode != 0:
+                raise RuntimeError(f"{' '.join(cmd)} failed: {r.stderr.strip()}")
+        return f"UPDATED {spec.name} ({spec.revision[:10]})"
+
+    if not network:
+        return f"SKIPPED {spec.name} (offline)"
+    if not apply:
+        return f"PLANNED clone {spec.name} -> {spec.revision[:10]}"
+    spec.target.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(
+        tempfile.mkdtemp(dir=spec.target.parent, prefix=f".{spec.target.name}.clone-")
+    )
+    staging.rmdir()
+    try:
+        r = run_process_group(
+            ("git", "clone", "--no-checkout", spec.url, str(staging)),
+            cwd=home,
+            timeout_seconds=spec.timeout_seconds,
+        )
+        if r.returncode != 0:
+            raise RuntimeError(f"git clone failed: {r.stderr.strip()}")
+        r2 = run_process_group(
+            ("git", "-C", str(staging), "checkout", "--detach", spec.revision),
+            cwd=home,
+            timeout_seconds=spec.timeout_seconds,
+        )
+        if r2.returncode != 0:
+            raise RuntimeError(f"git checkout failed: {r2.stderr.strip()}")
+        staging.rename(spec.target)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return f"CLONED  {spec.name} ({spec.revision[:10]})"
+
+
+def _run_generator(spec: GenerateSpec, home: Path) -> tuple[str, bool]:
+    assert spec.target is not None
+    r = run_process_group(
+        spec.command,
+        cwd=home,
+        env=_command_env(spec, home),
+        timeout_seconds=spec.timeout_seconds,
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"{spec.name} exited {r.returncode}: {r.stderr.strip()}")
+    content = bake_starship_continuation(spec, r.stdout, home)
+    content = guarded_activation(spec, content)
+    payload = content.encode()
+    if spec.target.is_file() and spec.target.read_bytes() == payload:
+        return f"UNCHANGED {spec.name}", False
+    atomic_write_bytes(spec.target, payload)
+    return f"UPDATED {spec.name} -> {spec.target}", True
+
+
+def run_generate(
     repo_root: Path,
     home: Path,
     *,
-    executable_finder: ExecutableFinder = shutil.which,
+    apply: bool = False,
     network: bool = True,
-) -> GenerateReport:
-    """Return the exact generate plan without changing files."""
-    generated_root = repo_root / "generated"
-    if symlinked_directory := _symlinked_generated_directory(generated_root):
-        relative_name = (
-            symlinked_directory.relative_to(repo_root).as_posix().replace("/", ".")
-        )
-        spec = GenerateSpec(
-            name=f"directory.{relative_name}",
-            tool=None,
-            target=symlinked_directory,
-        )
-        return GenerateReport(
-            apply=False,
-            results=(
-                GenerateResult(
-                    spec,
-                    Status.FAILED,
-                    GenerateAction.VALIDATE,
-                    _symlinked_directory_reason(symlinked_directory),
-                ),
-            ),
-            generated_root=generated_root,
-            network=network,
-        )
-    executable_finder = shim_aware_finder(executable_finder, home=home)
-    functions_dir = generated_root / "functions"
-    completions_dir = generated_root / "completions"
-    plugins_dir = generated_root / "plugins"
-    results = []
-    for function_spec in FUNCTION_SPECS:
-        tool = function_spec.tool
-        command = function_spec.command
-        generator_finder = executable_finder
-        if tool == "mise":
-            mise_executable = canonical_mise_executable(home)
-            command = (str(canonical_mise_path(home)), *command[1:])
-            generator_finder = {tool: mise_executable}.get
-        spec = GenerateSpec(
-            name=f"function.{function_spec.name}",
-            tool=tool,
-            target=functions_dir / function_spec.filename,
-            command=command,
-        )
-        results.append(_generator_result(spec, executable_finder=generator_finder))
-    for name, tool, command, filename, environment in COMPLETION_SPECS:
-        resolved_command = command
-        generator_finder = executable_finder
-        if tool == "mise":
-            mise_executable = canonical_mise_executable(home)
-            resolved_command = (str(canonical_mise_path(home)), *command[1:])
-            generator_finder = {tool: mise_executable}.get
-        spec = GenerateSpec(
-            name=f"completion.{name}",
-            tool=tool,
-            target=completions_dir / filename,
-            command=resolved_command,
-            environment=environment,
-        )
-        results.append(_generator_result(spec, executable_finder=generator_finder))
-    git_available = executable_finder("git") is not None
-    for name, source, revision, entrypoint in PLUGIN_SPECS:
-        target = plugins_dir / name
-        git_directory = target / ".git"
-        # A symlink here would point outside repository-owned generated state;
-        # `(target / ".git")` follows it, so an UPDATE would `git pull` inside
-        # that external checkout. Never treat a symlink as an updatable clone.
-        is_symlink = target.is_symlink()
-        git_directory_is_symlink = git_directory.is_symlink()
-        action = (
-            GenerateAction.UPDATE
-            if not is_symlink
-            and not git_directory_is_symlink
-            and git_directory.is_dir()
-            else GenerateAction.CLONE
-        )
-        spec = GenerateSpec(
-            name=f"plugin.{name}",
-            tool="git",
-            target=target,
-            source=source,
-            revision=revision,
-            entrypoint=entrypoint,
-            command=(
-                (
-                    "git",
-                    "-C",
-                    str(target),
-                    "fetch",
-                    "--depth=1",
-                    "origin",
-                    revision,
+    executable_finder: ExecutableFinder = shutil.which,
+) -> tuple[int, list[str]]:
+    """Preview or regenerate generated/ functions, completions, plugins, and caches."""
+    if apply:
+        require_mutation_allowed(home)
+    finder = (
+        shim_aware_finder(executable_finder, home=home)
+        if executable_finder is shutil.which
+        else executable_finder
+    )
+    gen_root = repo_root / "generated"
+    specs: list[GenerateSpec] = []
+
+    for name, tool, cmd, filename in FUNCTION_SPECS:
+        exe = canonical_mise_executable(home) if tool == "mise" else finder(tool)
+        if exe:
+            specs.append(
+                GenerateSpec(
+                    name, tool, (exe, *cmd[1:]), gen_root / "functions" / filename
                 )
-                if action is GenerateAction.UPDATE
-                else (
-                    "git",
-                    "clone",
-                    "--filter=blob:none",
-                    "--no-checkout",
-                    source,
-                    str(target),
+            )
+    for name, tool, cmd, filename in COMPLETION_SPECS:
+        exe = canonical_mise_executable(home) if tool == "mise" else finder(tool)
+        if exe:
+            specs.append(
+                GenerateSpec(
+                    name, tool, (exe, *cmd[1:]), gen_root / "completions" / filename
                 )
-            ),
-        )
-        if is_symlink:
-            results.append(
-                GenerateResult(
-                    spec,
-                    Status.FAILED,
-                    action,
-                    f"plugin target is a symlink ({target.readlink()}); "
-                    "remove it before refreshing",
-                ),
             )
-        elif git_directory_is_symlink:
-            results.append(
-                GenerateResult(
-                    spec,
-                    Status.FAILED,
-                    action,
-                    f"plugin Git metadata is a symlink "
-                    f"({git_directory.readlink()}); remove it before refreshing",
-                ),
+
+    messages: list[str] = []
+    failed = False
+    completions_changed = False
+
+    if not apply:
+        for spec in specs:
+            messages.append(f"PLANNED {spec.name} -> {spec.target}")
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            futures = [
+                (spec, pool.submit(_run_generator, spec, home)) for spec in specs
+            ]
+            for spec, fut in futures:
+                try:
+                    msg, changed = fut.result()
+                    messages.append(msg)
+                    if changed and spec.name.startswith("completion."):
+                        completions_changed = True
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                    messages.append(f"ERROR   {spec.name}: {error}")
+                    failed = True
+
+    if finder("git"):
+        for pname, url, rev, entrypoint in PLUGIN_SPECS:
+            pspec = GenerateSpec(
+                f"plugin.{pname}",
+                "git",
+                ("git",),
+                gen_root / "plugins" / pname,
+                timeout_seconds=120,
+                revision=rev,
+                entrypoint=entrypoint,
+                url=url,
             )
-        elif action is GenerateAction.UPDATE and git_available:
             try:
-                current = inspect_plugin(spec, home)
+                messages.append(_sync_plugin(pspec, home, network=network, apply=apply))
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-                results.append(GenerateResult(spec, Status.FAILED, action, str(error)))
-            else:
-                results.append(
-                    GenerateResult(
-                        spec,
-                        Status.UNCHANGED,
-                        action,
-                        "pinned revision and tracked files are current",
-                    )
-                    if current
-                    else GenerateResult(spec, Status.PLANNED, action)
-                    if network
-                    else GenerateResult(
-                        spec,
-                        Status.SKIPPED,
-                        action,
-                        "network refresh is disabled",
-                    )
-                )
-        elif not network:
-            results.append(
-                GenerateResult(
-                    spec,
-                    Status.SKIPPED,
-                    action,
-                    "network refresh is disabled",
-                ),
-            )
-        elif target.exists() and action is GenerateAction.CLONE:
-            results.append(
-                GenerateResult(
-                    spec,
-                    Status.FAILED,
-                    action,
-                    "target exists but is not a Git checkout",
-                ),
-            )
-        elif git_available:
-            results.append(GenerateResult(spec, Status.PLANNED, action))
+                messages.append(f"ERROR   {pspec.name}: {error}")
+                failed = True
+
+    if bat := finder("bat"):
+        if not apply:
+            messages.append("PLANNED bat.cache: bat cache --build")
         else:
-            results.append(
-                GenerateResult(
-                    spec,
-                    Status.SKIPPED,
-                    action,
-                    "git is not available on PATH",
-                ),
+            r = run_process_group(
+                (bat, "cache", "--build"), cwd=home, timeout_seconds=60
             )
-    bat_spec = GenerateSpec(
-        name="bat.cache",
-        tool="bat",
-        command=("bat", "cache", "--build"),
-    )
-    results.append(
-        GenerateResult(bat_spec, Status.PLANNED, GenerateAction.RUN)
-        if executable_finder("bat")
-        else GenerateResult(
-            bat_spec,
-            Status.SKIPPED,
-            GenerateAction.RUN,
-            "bat is not available on PATH",
-        ),
-    )
-    compdumps = tuple(sorted(home.glob(".zcompdump*")))
-    compdump_spec = GenerateSpec(
-        name="zsh.compdump",
-        tool=None,
-        target=home / ".zcompdump*",
-    )
-    results.append(
-        GenerateResult(
-            compdump_spec,
-            Status.PLANNED,
-            GenerateAction.REMOVE,
-            "invalidate only if completion outputs change",
-        )
-        if compdumps
-        else GenerateResult(
-            compdump_spec,
-            Status.SKIPPED,
-            GenerateAction.REMOVE,
-            "no zcompdump files exist",
-        ),
-    )
-    return GenerateReport(
-        apply=False,
-        results=tuple(results),
-        generated_root=generated_root,
-        network=network,
-    )
-
-
-def _execute_generate_step(
-    planned: GenerateResult,
-    plan: GenerateReport,
-    home: Path,
-    *,
-    on_start: StepCallback | None,
-    capture_output: bool,
-    output_lock: threading.Lock,
-) -> GenerateResult:
-    spec = planned.spec
-    if on_start:
-        with output_lock:
-            on_start(spec, planned.action)
-    exit_code: int | None = None
-    try:
-        if plan.generated_root is not None and (
-            symlinked_directory := _symlinked_generated_directory(plan.generated_root)
-        ):
-            raise RuntimeError(_symlinked_directory_reason(symlinked_directory))
-        command_directory = (
-            spec.target if planned.action is GenerateAction.UPDATE else None
-        )
-        if command_directory is not None and command_directory.is_symlink():
-            raise RuntimeError(
-                "generated command directory is a symlink "
-                f"({command_directory.readlink()}); refusing to execute outside "
-                "generated state",
-            )
-        if command_directory is not None:
-            command_git_directory = command_directory / ".git"
-            if command_git_directory.is_symlink():
-                raise RuntimeError(
-                    "generated command Git metadata is a symlink "
-                    f"({command_git_directory.readlink()}); refusing to execute "
-                    "outside generated state",
-                )
-            if not command_git_directory.is_dir():
-                raise RuntimeError(
-                    "generated command Git metadata is not a directory; refusing "
-                    "to execute outside generated state",
-                )
-        if planned.action is GenerateAction.GENERATE:
-            completed = run_command(spec, home, capture_output=True)
-            exit_code = completed.returncode
-            with output_lock:
-                emit_command_output(spec, completed.stderr)
-            if completed.returncode != 0:
-                raise RuntimeError(command_failure_reason(completed))
-            if not completed.stdout:
-                raise RuntimeError("generator produced empty output")
-            assert spec.target is not None
-            output = bake_starship_continuation(
-                spec, guarded_activation(spec, completed.stdout), home
-            )
-            if (
-                spec.target.is_file()
-                and not spec.target.is_symlink()
-                and spec.target.read_bytes() == output.encode()
-            ):
-                return GenerateResult(
-                    spec,
-                    Status.UNCHANGED,
-                    planned.action,
-                    "generated content is unchanged",
-                    exit_code,
-                )
-
-            def write_generated_output(
-                temporary: Path,
-                output: str = output,
-            ) -> None:
-                temporary.write_text(output)
-
-            atomic_install(spec.target, write_generated_output)
-        elif planned.action in {
-            GenerateAction.CLONE,
-            GenerateAction.UPDATE,
-            GenerateAction.RUN,
-        }:
-            staging: Path | None = None
-            command_spec = spec
-            target = spec.target
-            if planned.action is GenerateAction.CLONE:
-                assert target is not None
-                target.parent.mkdir(parents=True, exist_ok=True)
-                staging = Path(
-                    tempfile.mkdtemp(
-                        dir=target.parent,
-                        prefix=f".{target.name}.clone-",
-                    )
-                )
-                staging.rmdir()
-                command_spec = replace(
-                    spec,
-                    command=(*spec.command[:-1], str(staging)),
-                )
-            try:
-                completed = run_command(
-                    command_spec,
-                    home,
-                    capture_output=capture_output,
-                )
-                exit_code = completed.returncode
-                if capture_output:
-                    with output_lock:
-                        emit_command_output(spec, completed.stdout)
-                        emit_command_output(spec, completed.stderr)
-                if completed.returncode != 0:
-                    raise RuntimeError(command_failure_reason(completed))
-                if spec.revision is not None:
-                    checkout_directory = staging or target
-                    assert checkout_directory is not None
-                    checkout_revision(
-                        spec,
-                        checkout_directory,
-                        home,
-                        capture_output=capture_output,
-                    )
-                if staging is not None:
-                    assert target is not None
-                    staging.rename(target)
-            finally:
-                if staging is not None:
-                    shutil.rmtree(staging, ignore_errors=True)
-        elif planned.action is GenerateAction.REMOVE:
-            if spec.name == "zsh.compdump":
-                for file_path in home.glob(".zcompdump*"):
-                    file_path.unlink(missing_ok=True)
+            if r.returncode != 0:
+                messages.append(f"ERROR   bat.cache: {r.stderr.strip()}")
+                failed = True
             else:
-                assert spec.target is not None
-                spec.target.unlink(missing_ok=True)
-            exit_code = None
-        else:
-            raise RuntimeError(f"unsupported generate action: {planned.action}")
-    except (
-        OSError,
-        RuntimeError,
-        subprocess.TimeoutExpired,
-    ) as error:
-        reason = (
-            timeout_reason(spec, error)
-            if isinstance(error, subprocess.TimeoutExpired)
-            else str(error)
-        )
-        if (
-            planned.action is GenerateAction.UPDATE
-            and spec.name.startswith("plugin.")
-            and spec.revision is not None
-            and spec.target is not None
-        ):
-            try:
-                actual_revision = read_revision(spec, spec.target, home)
-            except OSError, RuntimeError, subprocess.TimeoutExpired:
-                actual_revision = "unavailable"
-            reason = (
-                f"{reason}; target revision: {spec.revision}; actual revision: "
-                f"{actual_revision}; path: {spec.target}; action: inspect the plugin "
-                "checkout and rerun generate"
-            )
-        return GenerateResult(
-            spec,
-            Status.FAILED,
-            planned.action,
-            reason,
-            exit_code,
-        )
-    return GenerateResult(
-        spec,
-        Status.SUCCEEDED,
-        planned.action,
-        exit_code=exit_code,
-    )
+                messages.append("UPDATED bat.cache")
 
+    if apply and completions_changed:
+        for dump in home.glob(".zcompdump*"):
+            dump.unlink(missing_ok=True)
+        messages.append("CLEANED ~/.zcompdump* (completions updated)")
 
-def execute_generate(
-    plan: GenerateReport,
-    home: Path,
-    *,
-    on_start: StepCallback | None = None,
-    capture_output: bool = True,
-) -> GenerateReport:
-    """Execute a previously rendered generate plan."""
-    require_mutation_allowed(home)
-    output_lock = threading.Lock()
-    planned_results = list(plan.results)
-    resolved: dict[int, GenerateResult] = {}
-
-    # Independent file generators run concurrently; remaining steps keep order.
-    parallel_indices = [
-        index
-        for index, item in enumerate(planned_results)
-        if item.status is Status.PLANNED
-        and item.action is GenerateAction.GENERATE
-        and item.spec.target is not None
-    ]
-    if len(parallel_indices) > 1 and (
-        plan.generated_root is None
-        or _symlinked_generated_directory(plan.generated_root) is None
-    ):
-        with ThreadPoolExecutor(max_workers=min(6, len(parallel_indices))) as pool:
-            futures = {
-                index: pool.submit(
-                    _execute_generate_step,
-                    planned_results[index],
-                    plan,
-                    home,
-                    on_start=on_start,
-                    capture_output=capture_output,
-                    output_lock=output_lock,
-                )
-                for index in parallel_indices
-            }
-            for index, future in futures.items():
-                resolved[index] = future.result()
-
-    results: list[GenerateResult] = []
-    for index, planned in enumerate(planned_results):
-        if index in resolved:
-            results.append(resolved[index])
-            continue
-        if planned.status is not Status.PLANNED:
-            results.append(planned)
-            continue
-        if planned.spec.name == "zsh.compdump" and not any(
-            result.status is Status.SUCCEEDED
-            and result.spec.name.startswith("completion.")
-            for result in results
-        ):
-            results.append(
-                GenerateResult(
-                    planned.spec,
-                    Status.UNCHANGED,
-                    planned.action,
-                    "completion outputs are unchanged",
-                )
-            )
-            continue
-        results.append(
-            _execute_generate_step(
-                planned,
-                plan,
-                home,
-                on_start=on_start,
-                capture_output=capture_output,
-                output_lock=output_lock,
-            )
-        )
-    return GenerateReport(
-        apply=True,
-        results=tuple(results),
-        generated_root=plan.generated_root,
-        network=plan.network,
-    )
+    return (1 if failed else 0), messages
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Regenerate the generated/ shell state owned by this repository.",
+        description="Preview or regenerate generated/ artifacts."
     )
+    parser.add_argument("--apply", action="store_true", help="Write generated files.")
     parser.add_argument(
-        "--apply",
-        action="store_true",
-        help="write the planned generated changes (default: preview only)",
+        "--offline", action="store_true", help="Skip plugin network fetch/clone."
     )
-    parser.add_argument(
-        "--offline",
-        action="store_true",
-        help="skip steps that need network access",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        dest="as_json",
-        help="emit the report as JSON on stdout",
-    )
-    parser.add_argument(
-        "--repo-root",
-        type=Path,
-        default=Path(__file__).resolve().parents[1],
-        help="repository root that owns generated/ (default: this checkout)",
-    )
+    parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
     args = parser.parse_args(argv)
-    home = Path.home()
     try:
-        apply_allowed = mutation_allowed(home)
-        if args.apply:
-            require_mutation_allowed(home)
-        report = plan_generate(
-            args.repo_root,
-            home,
-            network=not args.offline,
+        rc, lines = run_generate(
+            args.repo_root, Path.home(), apply=args.apply, network=not args.offline
         )
-        if args.apply:
-            report = execute_generate(
-                report,
-                home,
-                on_start=None if args.as_json else announce_generate_step,
-                capture_output=args.as_json,
-            )
+        for line in lines:
+            print(line, file=sys.stderr if line.startswith("ERROR") else sys.stdout)
+        return rc
     except HostPolicyError as error:
-        emit_error(
-            "generate",
-            str(error),
-            as_json=args.as_json,
-            apply=args.apply,
-            code=error.code,
-        )
+        print(f"ERROR   {error}", file=sys.stderr)
         return 1
-    if args.as_json:
-        emit_json(generate_document(report, apply_allowed=apply_allowed))
-        for result in report.results:
-            if result.status is Status.FAILED:
-                print(
-                    f"[{result.spec.name}] FAIL {result.reason}",
-                    file=sys.stderr,
-                )
-    else:
-        render_generate(report, apply_allowed=apply_allowed)
-    return 0 if report.ok else 1
 
 
 if __name__ == "__main__":

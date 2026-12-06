@@ -1,767 +1,465 @@
-"""Update installed host tools with explicit preview and apply modes."""
+"""Host software updates, shared baseline upgrades, full upgrade-all, and cleanup."""
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import sys
-import time
-import tomllib
-from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .host_policy import (
+from .common import (
+    REPO_ROOT,
+    ExecutableFinder,
     HostPolicyError,
-    configured_mise_path,
-    mutation_allowed,
-    require_mutation_allowed,
-)
-from .mise import (
     canonical_mise_environment,
     canonical_mise_executable,
     canonical_mise_path,
+    format_command,
     mise_github_environment,
+    parse_tool_declaration,
+    require_mutation_allowed,
+    run_process_group,
+    same_file,
 )
-from .models import ExecutableFinder, Status, status_summary
-from .process import run_process_group
-from .render import emit_error, emit_json
-from .update_models import UpdateReport, UpdateResult, UpdateStep
-from .update_native import NativeUpdater, native_updaters, resolve_native_step
+from .generate import run_generate
+from .mise_sync import loaded_global_configs
 
-StepCallback = Callable[["UpdateStep"], None]
-NEXT_COMMANDS = ("mise run check",)
-MISE_TOOLS_NOTE = (
-    "mise.installed-tools consumes the shared lock without changing declarations; "
-    "use upgrade-tools explicitly to advance the shared baseline."
-)
-PREVIEW_NOTE = (
-    "planned means the updater command is available; each updater determines "
-    "whether an update exists during apply."
-)
-PROGRESS_INTERVAL_SECONDS = 30
+MANAGER_ROOTS = (Path("/opt/homebrew"), Path("/usr/bin"))
 
 
-def _emit_failure(step: UpdateStep, reason: str) -> None:
-    print(f"[{step.name}] FAIL {reason}", file=sys.stderr)
+@dataclass(frozen=True)
+class Step:
+    name: str
+    tool: str
+    command: tuple[str, ...]
+    timeout: int = 300
+    cwd: Path | None = None
+    env: tuple[tuple[str, str], ...] = ()
+    stdin_text: str | None = None
+    use_mise_gh: bool = False
+    use_mise_env: bool = False
 
 
-def _failure_reason(step: UpdateStep, reason: str) -> str:
-    return f"{reason}; {step.failure_note}" if step.failure_note else reason
-
-
-def run_with_progress(
-    step: UpdateStep,
-    *,
-    env: dict[str, str] | None,
-    progress_interval_seconds: float,
-    inherit_output: bool = False,
-    announce_start: bool = True,
-) -> subprocess.CompletedProcess[str]:
-    """Run an updater with progress and a process-group timeout."""
-    if announce_start:
-        print(
-            f"[{step.name}] RUN {_display_command(step)}", file=sys.stderr, flush=True
-        )
-
-    def progress(elapsed: float) -> None:
-        print(
-            f"[{step.name}] STILL RUNNING elapsed={round(elapsed)}s "
-            f"timeout={step.timeout_seconds}s",
-            file=sys.stderr,
-            flush=True,
-        )
-
-    started_at = time.monotonic()
-    completed = run_process_group(
-        step.command,
-        env=env,
-        cwd=step.cwd,
-        timeout_seconds=step.timeout_seconds,
-        capture_output=True,
-        output_limit_chars=8192,
-        inherit_output=inherit_output,
-        stdin_text=step.stdin_text,
-        on_progress=progress,
-        progress_interval_seconds=progress_interval_seconds,
-    )
-    print(
-        f"[{step.name}] DONE exit={completed.returncode} "
-        f"elapsed={round(time.monotonic() - started_at)}s",
-        file=sys.stderr,
-        flush=True,
-    )
-    return completed
-
-
-def _installed_mise_tools(home: Path, mise_executable: str) -> tuple[str, ...]:
-    """Return installed identities, including versions older than the current lock."""
-    command = (
-        mise_executable,
-        "ls",
-        "--installed",
-        "--json",
-        "-C",
-        str(home),
-    )
-    try:
-        completed = run_process_group(
-            command,
-            env=canonical_mise_environment(home),
-            timeout_seconds=120,
-            capture_output=True,
-        )
-    except subprocess.TimeoutExpired as error:
-        raise RuntimeError("mise tool inventory timed out after 120s") from error
-    except OSError as error:
-        raise RuntimeError(
-            f"could not inspect installed mise tools: {error}"
-        ) from error
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip()
-        reason = f"mise tool inventory exited {completed.returncode}"
-        raise RuntimeError(f"{reason}: {detail}" if detail else reason)
-    try:
-        document = json.loads(completed.stdout)
-    except json.JSONDecodeError as error:
-        raise RuntimeError(
-            f"mise tool inventory returned invalid JSON: {error}"
-        ) from error
-    if not isinstance(document, dict):
-        raise RuntimeError("mise tool inventory must be a JSON object")
-
-    installed: list[str] = []
-    for name, raw_versions in document.items():
-        if not isinstance(name, str) or not isinstance(raw_versions, list):
-            raise RuntimeError("mise tool inventory has an invalid tool entry")
-        for raw_version in raw_versions:
-            if not isinstance(raw_version, dict):
-                raise RuntimeError(f"mise tool inventory for {name} is invalid")
-            version = raw_version.get("version")
-            if not isinstance(version, str) or not version:
-                raise RuntimeError(f"mise tool inventory for {name} has no version")
-            installed.append(name)
-    return tuple(sorted(set(installed)))
-
-
-def inspect_shared_mise_tools(
-    repo_root: Path, home: Path, executable: str
-) -> tuple[str, ...]:
-    """Verify the shared declaration is the sole live owner and return installed tools."""
-    from .mise_sync import loaded_global_configs, same_config_file, tool_declaration
-
-    reference = repo_root / "reference/.config/mise/config.toml"
-    live = home / ".config/mise/config.toml"
-    installed_names = set(_installed_mise_tools(home, executable))
-    extra_configs = tuple(
-        str(path)
-        for path in loaded_global_configs(home, executable)
-        if not same_config_file(path, live)
-    )
-    if extra_configs:
-        raise RuntimeError(
-            "shared mise declaration is not the sole live owner; "
-            "preview `mise run mise-sync` before updating: " + ", ".join(extra_configs)
-        )
-    with reference.open("rb") as stream:
-        reference_document = tomllib.load(stream)
-    if not same_config_file(live, reference):
-        with live.open("rb") as stream:
-            live_document = tomllib.load(stream)
-        if any(
-            reference_document.get(section) != live_document.get(section)
-            for section in ("tools", "tool_alias", "alias")
-        ):
-            raise RuntimeError(
-                "live mise versions or options differ from reference; preview mise-sync"
-            )
-    shared, aliases = tool_declaration(
-        reference, required=True, document=reference_document
-    )
-    reference_lock_path = reference.with_name("mise.lock")
-    live_lock_path = live.with_name("mise.lock")
-    if not same_config_file(live_lock_path, reference_lock_path):
-        with reference_lock_path.open("rb") as stream:
-            reference_lock = tomllib.load(stream)
-        with live_lock_path.open("rb") as stream:
-            live_lock = tomllib.load(stream)
-        if reference_lock != live_lock:
-            raise RuntimeError(
-                "live mise lock differs from reference; preview mise-sync"
-            )
-    return tuple(
-        sorted(
-            name
-            for name in shared
-            if name in installed_names or aliases.get(name) in installed_names
-        )
-    )
-
-
-def _update_steps(
-    home: Path,
-    native: tuple[NativeUpdater, ...] | None = None,
-) -> tuple[UpdateStep, ...]:
-    mise_executable = str(canonical_mise_path(home))
-    mise_path = (canonical_mise_path(home).parent,)
-    updaters = native_updaters(home) if native is None else native
+def native_updaters(home: Path) -> tuple[tuple[Step, tuple[str, ...]], ...]:
+    local_bin = str(home / ".local/bin")
     return (
-        UpdateStep("brew.metadata", "brew", ("brew", "update"), 900),
-        # Package-mutating steps get transaction-scale timeouts: killing brew or
-        # mise mid-upgrade leaves partial kegs, stale locks, or half-written
-        # tool state, which is worse than waiting out a slow upgrade.
-        UpdateStep(
-            "brew.formulae",
-            "brew",
-            ("brew", "upgrade", "--formula"),
-            3600,
-            environment=(("HOMEBREW_NO_INSTALL_CLEANUP", "1"),),
+        (
+            Step(
+                "sprite.version", "sprite", ("sprite", "upgrade"), 300, stdin_text="y\n"
+            ),
+            (".local/bin",),
         ),
-        UpdateStep(
-            "brew.casks",
-            "brew",
-            ("brew", "upgrade", "--cask"),
-            3600,
-            environment=(("HOMEBREW_NO_INSTALL_CLEANUP", "1"),),
+        (Step("amp", "amp", ("amp", "update"), 300), (".amp/bin",)),
+        (Step("agy", "agy", ("agy", "update"), 600), (".local/bin",)),
+        (
+            Step("claude", "claude", ("claude", "update"), 1800),
+            (".local/share/claude/versions",),
         ),
-        UpdateStep(
-            "mise.self",
-            "mise",
-            (mise_executable, "self-update", "--yes", "--no-plugins"),
-            900,
-            path_prepend=mise_path,
+        (
+            Step(
+                "tigris",
+                "tigris",
+                ("tigris", "update"),
+                300,
+                env=(
+                    ("TIGRIS_INSTALL_DIR", local_bin),
+                    ("TIGRIS_SKIP_PATH", "1"),
+                    ("HOME", "/var/empty"),
+                ),
+            ),
+            (".local/bin",),
         ),
-        UpdateStep(
-            "mise.installed-tools",
-            "mise",
-            (mise_executable, "install", "--locked", "--yes", "-C", str(home)),
-            1800,
-            path_prepend=mise_path,
+        (Step("herdr", "herdr", ("herdr", "update"), 900), (".local/bin/herdr",)),
+        (
+            Step("codex", "codex", ("codex", "update"), 900),
+            (".codex/packages/standalone",),
         ),
-        UpdateStep(
-            "mise.shims",
-            "mise",
-            (mise_executable, "reshim", "--force", "-C", str(home)),
-            120,
-            path_prepend=mise_path,
+        (
+            Step(
+                "droid",
+                "droid",
+                ("droid", "update"),
+                900,
+                env=(("FACTORY_DROID_AUTO_UPDATE_ENABLED", "true"),),
+            ),
+            (".local/bin",),
         ),
-        UpdateStep(
-            "gh.extensions",
-            "gh",
-            ("gh", "extension", "upgrade", "--all"),
-            300,
+        (Step("grok", "grok", ("grok", "update"), 600), (".grok",)),
+        (
+            Step("claude-science", "claude-science", ("claude-science", "update"), 900),
+            (".claude-science/bin",),
         ),
-        UpdateStep("bun.global", "bun", ("bun", "update", "-g"), 300),
-        UpdateStep("tldr.pages", "tldr", ("tldr", "--update"), 300),
-        UpdateStep("yazi.packages", "ya", ("ya", "pkg", "install", "--discard"), 300),
-        *(updater.step for updater in updaters),
+        (Step("ntn", "ntn", ("ntn", "update"), 300), (".local/bin",)),
+        (Step("rotom", "rotom", ("rotom", "update"), 300), (".local/bin",)),
+        (Step("jh", "jh", ("jh", "upgrade"), 300), (".local/bin",)),
     )
 
 
-def _sprite_requires_force(completed: subprocess.CompletedProcess[str]) -> bool:
-    output = f"{completed.stdout or ''}\n{completed.stderr or ''}".lower()
-    return (
-        completed.returncode != 0
-        and "stdin is not a terminal" in output
-        and "--force" in output
-    )
-
-
-def plan_updates(
-    home: Path,
-    *,
-    executable_finder: ExecutableFinder = shutil.which,
-    repo_root: Path | None = None,
-    only_steps: frozenset[str] | None = None,
-    skip_steps: frozenset[str] = frozenset(),
-) -> UpdateReport:
-    """Return the exact available update plan without running commands."""
-    results = []
-    mise_executable = canonical_mise_executable(home)
-    updaters = native_updaters(home)
-    native_roots = {updater.step.name: updater.roots for updater in updaters}
-    for declared in _update_steps(home, updaters):
-        if only_steps is not None and declared.name not in only_steps:
-            continue
-        if declared.name in skip_steps:
-            continue
-        step = replace(declared, cwd=home)
-        if step.name == "mise.self" and configured_mise_path(home) is not None:
-            results.append(
-                UpdateResult(
-                    step=step,
-                    status=Status.SKIPPED,
-                    reason="host-selected mise is updated by its host owner",
-                ),
-            )
-            continue
-        resolved = (
-            executable_finder(step.tool) if step.tool != "mise" else mise_executable
-        )
-        if resolved and step.name in native_roots:
-            step, skip_reason = resolve_native_step(
-                step, native_roots[step.name], home, resolved
-            )
-            if skip_reason is not None:
-                results.append(UpdateResult(step, Status.SKIPPED, reason=skip_reason))
-                continue
-            if step.tool == "herdr" and os.environ.get("HERDR_ENV") == "1":
-                results.append(
-                    UpdateResult(
-                        step,
-                        Status.SKIPPED,
-                        reason=(
-                            "running inside a Herdr session; detach and run "
-                            f"`{_display_command(step)}` outside Herdr"
-                        ),
-                    )
-                )
-                continue
-        available = resolved is not None
-        if (
-            available
-            and step.name == "bun.global"
-            and not (home / ".bun/install/global/package.json").is_file()
-        ):
-            results.append(
-                UpdateResult(
-                    step=step,
-                    status=Status.SKIPPED,
-                    reason="no global Bun packages are installed",
-                ),
-            )
-            continue
-        if available and step.name == "mise.installed-tools":
-            assert mise_executable is not None
-            try:
-                installed = inspect_shared_mise_tools(
-                    repo_root or Path(__file__).resolve().parents[1],
-                    home,
-                    mise_executable,
-                )
-            except (RuntimeError, OSError, ValueError) as error:
-                results.append(
-                    UpdateResult(
-                        step=step,
-                        status=Status.FAILED
-                        if mutation_allowed(home)
-                        else Status.SKIPPED,
-                        reason=str(error),
-                    ),
-                )
-                continue
-            if not installed:
-                results.append(
-                    UpdateResult(
-                        step=step,
-                        status=Status.SKIPPED,
-                        reason="no active mise tools are installed",
-                    ),
-                )
-                continue
-            step = replace(step, command=(*step.command, *installed))
-        results.append(
-            UpdateResult(
-                step=step,
-                status=Status.PLANNED if available else Status.SKIPPED,
-                reason=(
-                    None
-                    if available
-                    else (
-                        f"{canonical_mise_path(home)} is missing, broken, or not executable"
-                        if step.tool == "mise"
-                        else f"{step.tool} is not available on PATH"
-                    )
-                ),
-            ),
-        )
-    return UpdateReport(apply=False, results=tuple(results))
-
-
-def execute_updates(
-    home: Path,
-    *,
-    executable_finder: ExecutableFinder = shutil.which,
-    capture_output: bool = False,
-    on_start: StepCallback | None = None,
-    progress_interval_seconds: float = PROGRESS_INTERVAL_SECONDS,
-    repo_root: Path | None = None,
-    only_steps: frozenset[str] | None = None,
-    skip_steps: frozenset[str] = frozenset(),
-) -> UpdateReport:
-    """Run every available updater and retain independent failure results."""
-    require_mutation_allowed(home)
-    plan = plan_updates(
-        home,
-        executable_finder=executable_finder,
-        repo_root=repo_root,
-        only_steps=only_steps,
-        skip_steps=skip_steps,
-    )
-    if not plan.ok:
-        return UpdateReport(
-            True,
-            tuple(
-                replace(
-                    result,
-                    status=Status.SKIPPED,
-                    reason="ownership preflight failed; no updater commands run",
-                )
-                if result.status is Status.PLANNED
-                else result
-                for result in plan.results
-            ),
-        )
-    results = []
-    for planned in plan.results:
-        # Only PLANNED steps run.
-        if planned.status is not Status.PLANNED:
-            results.append(planned)
-            continue
-        active_step = planned.step
-        if on_start:
-            on_start(active_step)
-        started_at = time.monotonic()
-        try:
-            environment = None
-            if active_step.path_prepend:
-                environment = (
-                    mise_github_environment(home)
-                    if active_step.name == "mise.installed-tools"
-                    else canonical_mise_environment(home)
-                )
-            elif active_step.environment:
-                environment = os.environ.copy()
-            if environment is not None:
-                environment.update(active_step.environment)
-            completed = run_with_progress(
-                active_step,
-                env=environment,
-                progress_interval_seconds=progress_interval_seconds,
-                inherit_output=not capture_output,
-                announce_start=on_start is None,
-            )
-            if active_step.name == "sprite.version" and _sprite_requires_force(
-                completed
-            ):
-                active_step = replace(
-                    active_step,
-                    command=(*active_step.command, "--force"),
-                    stdin_text=None,
-                )
-                if on_start:
-                    on_start(active_step)
-                completed = run_with_progress(
-                    active_step,
-                    env=environment,
-                    progress_interval_seconds=progress_interval_seconds,
-                    inherit_output=not capture_output,
-                    announce_start=on_start is None,
-                )
-        except subprocess.TimeoutExpired as error:
-            reason = _failure_reason(
-                active_step,
-                f"timed out after {active_step.timeout_seconds}s",
-            )
-            if capture_output:
-                _emit_failure(active_step, reason)
-            results.append(
-                UpdateResult(
-                    step=active_step,
-                    status=Status.FAILED,
-                    duration_ms=round((time.monotonic() - started_at) * 1000),
-                    reason=reason,
-                    stdout_tail=error.output if isinstance(error.output, str) else None,
-                    stderr_tail=error.stderr if isinstance(error.stderr, str) else None,
-                ),
-            )
-            continue
-        except OSError as error:
-            reason = _failure_reason(active_step, str(error))
-            if capture_output:
-                _emit_failure(active_step, reason)
-            results.append(
-                UpdateResult(
-                    step=active_step,
-                    status=Status.FAILED,
-                    duration_ms=round((time.monotonic() - started_at) * 1000),
-                    reason=reason,
-                ),
-            )
-            continue
-        failure_reason = _failure_reason(
-            active_step,
-            f"command exited {completed.returncode}",
-        )
-        if capture_output and completed.returncode != 0:
-            _emit_failure(
-                active_step,
-                failure_reason,
-            )
-        results.append(
-            UpdateResult(
-                step=active_step,
-                status=(
-                    Status.SUCCEEDED if completed.returncode == 0 else Status.FAILED
-                ),
-                exit_code=completed.returncode,
-                duration_ms=round((time.monotonic() - started_at) * 1000),
-                reason=(None if completed.returncode == 0 else failure_reason),
-                stdout_tail=completed.stdout or None,
-                stderr_tail=completed.stderr or None,
-            ),
-        )
-    return UpdateReport(apply=True, results=tuple(results))
-
-
-def _summary(report: UpdateReport) -> dict[str, int]:
-    return status_summary(result.status for result in report.results)
-
-
-def _next_commands(
-    report: UpdateReport,
-    *,
-    apply_allowed: bool = True,
-) -> tuple[str, ...]:
-    if not report.apply:
-        return (
-            ("mise run update -- --apply",)
-            if apply_allowed
-            and any(result.status is Status.PLANNED for result in report.results)
-            else ()
-        )
-    if not any(result.status is Status.SUCCEEDED for result in report.results):
-        return ()
-    return NEXT_COMMANDS
-
-
-def _notes(report: UpdateReport) -> tuple[str, ...]:
-    notes = []
-    if not report.apply:
-        notes.append(PREVIEW_NOTE)
-    if any(
-        result.step.name == "mise.installed-tools"
-        and result.status is not Status.SKIPPED
-        for result in report.results
+def resolve_native_step(
+    step: Step, roots: tuple[str, ...], home: Path, resolved: str
+) -> tuple[Step, str | None]:
+    """Verify native binary ownership; refuse package-manager or mise-owned binaries."""
+    path = Path(resolved)
+    target = path.resolve()
+    mise_data = Path(os.environ.get("MISE_DATA_DIR") or home / ".local/share/mise")
+    mise_root = mise_data.resolve()
+    if (
+        target.is_relative_to(mise_root)
+        or path.is_relative_to(mise_data)
+        or path.is_relative_to(mise_root)
+        or "Cellar" in target.parts
+        or any(target.is_relative_to(root) for root in MANAGER_ROOTS)
     ):
-        notes.append(MISE_TOOLS_NOTE)
-    return tuple(notes)
+        return step, f"{path} is package-manager owned; skipped"
+    home_root = home.resolve()
+    if not any(target.is_relative_to(home_root / root) for root in roots):
+        return step, f"{path} has no verified native owner; skipped"
+    return replace(step, command=(str(path), *step.command[1:])), None
 
 
-def update_document(
-    report: UpdateReport,
+def _installed_owned_mise_tools(
+    repo_root: Path, home: Path, mise: str
+) -> tuple[str, ...]:
+    ref_cfg = repo_root / "reference/.config/mise/config.toml"
+    ref_tools, ref_aliases = parse_tool_declaration(ref_cfg, required=True)
+    r = run_process_group(
+        (mise, "ls", "--installed", "--json", "-C", str(home)),
+        env=canonical_mise_environment(home),
+        timeout_seconds=120,
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"mise ls failed: {r.stderr.strip()}")
+    doc = json.loads(r.stdout)
+    if not isinstance(doc, dict):
+        raise RuntimeError("mise ls returned non-object JSON")
+    backend_to_alias = {b: a for a, b in ref_aliases.items()}
+    owned: set[str] = set()
+    for name in doc:
+        if not isinstance(name, str):
+            continue
+        canonical = backend_to_alias.get(name, name)
+        if canonical in ref_tools:
+            owned.add(canonical)
+    return tuple(sorted(owned))
+
+
+def _run_step(step: Step, home: Path) -> int:
+    print(f"RUN     {step.name}: {format_command(step.command)}", flush=True)
+    env: dict[str, str] | None = None
+    if step.use_mise_gh:
+        env = mise_github_environment(home)
+    elif step.use_mise_env:
+        env = canonical_mise_environment(home)
+    elif step.env:
+        env = os.environ.copy()
+    if env is not None and step.env:
+        env.update(dict(step.env))
+    try:
+        r = run_process_group(
+            step.command,
+            cwd=step.cwd or home,
+            env=env,
+            capture_output=False,
+            timeout_seconds=step.timeout,
+            stdin_text=step.stdin_text,
+        )
+        if step.name == "sprite.version" and r.returncode != 0:
+            r = run_process_group(
+                (*step.command, "--force"),
+                cwd=step.cwd or home,
+                env=env,
+                capture_output=False,
+                timeout_seconds=step.timeout,
+            )
+        if r.returncode != 0:
+            print(f"ERROR   {step.name}: exited {r.returncode}", file=sys.stderr)
+        return r.returncode
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"ERROR   {step.name}: {error}", file=sys.stderr)
+        return 1
+
+
+def run_update_host(
+    repo_root: Path,
+    home: Path,
     *,
-    apply_allowed: bool = True,
-) -> dict[str, object]:
-    return {
-        "schema_version": 1,
-        "operation": "update",
-        "apply": report.apply,
-        "ok": report.ok,
-        "steps": [
-            {
-                "name": result.step.name,
-                "tool": result.step.tool,
-                "command": list(result.step.command),
-                "environment": {
-                    "PATH_prepend": [
-                        str(directory) for directory in result.step.path_prepend
-                    ],
-                    "variables": dict(result.step.environment),
-                },
-                "stdin": result.step.stdin_text,
-                "cwd": str(result.step.cwd) if result.step.cwd else None,
-                "status": result.status.value,
-                "exit_code": result.exit_code,
-                "duration_ms": result.duration_ms,
-                "reason": result.reason,
-                "stdout_tail": result.stdout_tail,
-                "stderr_tail": result.stderr_tail,
-                "retry": _display_command(result.step)
-                if result.status is Status.FAILED
-                else None,
-            }
-            for result in report.results
-        ],
-        "generate": report.generate,
-        "summary": _summary(report),
-        "notes": list(_notes(report)),
-        "next": list(_next_commands(report, apply_allowed=apply_allowed)),
-    }
+    apply: bool = False,
+    executable_finder: ExecutableFinder = shutil.which,
+) -> int:
+    """Preview or update host package managers, locked mise tools, native CLIs, and generated/."""
+    if apply:
+        require_mutation_allowed(home)
+    steps: list[Step] = []
 
+    if brew := executable_finder("brew"):
+        steps.extend((
+            Step("brew.metadata", "brew", (brew, "update"), 300),
+            Step("brew.formulae", "brew", (brew, "upgrade", "--formula"), 1800),
+            Step("brew.casks", "brew", (brew, "upgrade", "--cask"), 1800),
+        ))
 
-def _display_command(step: UpdateStep) -> str:
-    command = shlex.join(step.command)
-    prefixes = []
-    if step.path_prepend:
-        path = ":".join(str(directory) for directory in step.path_prepend)
-        prefixes.append(f'PATH={shlex.quote(path)}:"$PATH"')
-    prefixes.extend(f"{key}={shlex.quote(value)}" for key, value in step.environment)
-    command = " ".join((*prefixes, command))
-    if step.stdin_text is not None:
-        command = f"printf '%s' {shlex.quote(step.stdin_text)} | {command}"
-    if step.cwd is not None:
-        command = f"cd -- {shlex.quote(str(step.cwd))} && {command}"
-    return command
+    if mise := canonical_mise_executable(home):
+        steps.append(
+            Step(
+                "mise.self",
+                "mise",
+                (mise, "self-update", "--yes"),
+                300,
+                use_mise_env=True,
+            )
+        )
+        try:
+            owned = _installed_owned_mise_tools(repo_root, home, mise)
+            if owned:
+                steps.append(
+                    Step(
+                        "mise.installed-tools",
+                        "mise",
+                        (mise, "install", "--locked", "--yes", "-C", str(home), *owned),
+                        1800,
+                        use_mise_gh=True,
+                    )
+                )
+        except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as error:
+            print(f"ERROR   mise.installed-tools: {error}", file=sys.stderr)
+            return 1
 
-
-def render_steps(report: UpdateReport) -> None:
-    def duration(result: UpdateResult) -> str:
-        return (
-            f" ({result.duration_ms / 1000:.1f}s)"
-            if result.duration_ms is not None
-            else ""
+    if (bun := executable_finder("bun")) and (
+        home / ".bun/install/global/package.json"
+    ).is_file():
+        steps.append(Step("bun.global", "bun", (bun, "update", "-g"), 600))
+    if uv := executable_finder("uv"):
+        steps.append(Step("uv.tools", "uv", (uv, "tool", "upgrade", "--all"), 600))
+    if ya := executable_finder("ya"):
+        steps.append(
+            Step("yazi.packages", "ya", (ya, "pkg", "install", "--discard"), 300)
+        )
+    if gh := executable_finder("gh"):
+        steps.append(
+            Step("gh.extensions", "gh", (gh, "extension", "upgrade", "--all"), 300)
         )
 
-    for result in report.results:
-        label = result.status.value.upper()
-        if result.status is Status.PLANNED:
-            print(f"{label:9} {result.step.name}: {_display_command(result.step)}")
-        elif result.status is Status.SUCCEEDED:
-            print(f"{label:9} {result.step.name}{duration(result)}")
-        elif result.status is Status.SKIPPED:
-            print(f"{label:9} {result.step.name}: {result.reason}")
+    for step, roots in native_updaters(home):
+        if step.tool == "herdr" and os.environ.get("HERDR_ENV") == "1":
+            continue
+        found = executable_finder(step.tool)
+        if not found:
+            continue
+        bound, skip_reason = resolve_native_step(step, roots, home, found)
+        if skip_reason:
+            print(f"SKIPPED {step.name}: {skip_reason}")
         else:
+            steps.append(bound)
+
+    if not apply:
+        for step in steps:
+            print(f"PLANNED {step.name}: {format_command(step.command)}")
+        return 0
+
+    failed = False
+    for step in steps:
+        if _run_step(step, home) != 0:
+            failed = True
+    gen_rc, gen_lines = run_generate(repo_root, home, apply=True, network=False)
+    for line in gen_lines:
+        print(line, file=sys.stderr if line.startswith("ERROR") else sys.stdout)
+    return 1 if (failed or gen_rc != 0) else 0
+
+
+def run_upgrade_baseline(
+    repo_root: Path,
+    home: Path,
+    *,
+    apply: bool = False,
+    executable_finder: ExecutableFinder = shutil.which,
+) -> int:
+    """Preview or advance the shared mise lockfile and linked Yazi package.toml."""
+    if apply:
+        require_mutation_allowed(home)
+    steps: list[Step] = []
+
+    if mise := canonical_mise_executable(home):
+        ref = repo_root / "reference/.config/mise/config.toml"
+        live = home / ".config/mise/config.toml"
+        ref_locks = ref.with_name("locks")
+        live_locks = live.with_name("locks")
+        locks_ok = not ref_locks.exists() or same_file(live_locks, ref_locks)
+        if not (
+            same_file(live, ref)
+            and same_file(live.with_name("mise.lock"), ref.with_name("mise.lock"))
+            and locks_ok
+        ):
             print(
-                f"{label:9} {result.step.name}{duration(result)}: {result.reason}",
+                "ERROR   live mise config/lock/locks must link to this checkout",
                 file=sys.stderr,
             )
-            for output in (result.stdout_tail, result.stderr_tail):
-                if output:
-                    print(output.rstrip(), file=sys.stderr)
-            print(f"Retry: {_display_command(result.step)}", file=sys.stderr)
-
-
-def _render(report: UpdateReport, *, apply_allowed: bool = True) -> None:
-    render_steps(report)
-    summary = _summary(report)
-    rendered = ", ".join(f"{count} {status}" for status, count in summary.items())
-    print(f"Summary: {rendered or 'no steps'}")
-    for note in _notes(report):
-        print(f"Note: {note}")
-    if not report.apply:
-        if not apply_allowed and any(
-            result.status is Status.PLANNED for result in report.results
+            return 1
+        configs = loaded_global_configs(home, mise)
+        if len(configs) != 1 or not (
+            configs[0].name == live.name and same_file(configs[0].parent, live.parent)
         ):
-            print("No commands run. Host policy disables update apply.")
-        elif _next_commands(report):
-            print("No commands run. Re-run with --apply to update host tools.")
+            print(
+                "ERROR   mise must load the shared config at its live path",
+                file=sys.stderr,
+            )
+            return 1
+        steps.append(
+            Step(
+                "mise.baseline",
+                "mise",
+                (
+                    str(canonical_mise_path(home)),
+                    "lock",
+                    "--global",
+                    "--bump",
+                    "-C",
+                    str(home),
+                ),
+                1800,
+                cwd=home,
+                use_mise_gh=True,
+            )
+        )
+
+    if ya := executable_finder("ya"):
+        if same_file(
+            home / ".config/yazi/package.toml",
+            repo_root / "reference/.config/yazi/package.toml",
+        ):
+            steps.append(
+                Step("yazi.packages", "ya", (ya, "pkg", "upgrade"), 300, cwd=home)
+            )
         else:
-            print("No update commands are available on this host.")
-        return
-    if not report.ok:
-        print(
-            "Update incomplete. Resolve the reported failures; generate has its own result."
-        )
-    if report.generate is not None:
-        print(f"Generate: {'SUCCEEDED' if report.generate['ok'] else 'FAILED'}")
-    next_commands = _next_commands(report)
-    if not next_commands:
-        if report.ok:
-            print("No update commands ran.")
-        return
-    print("Next:")
-    for command in next_commands:
-        print(f"  {command}")
+            print(
+                "SKIPPED yazi.packages: live package.toml does not link to this checkout"
+            )
+
+    if not apply:
+        for step in steps:
+            print(f"PLANNED {step.name}: {format_command(step.command)}")
+        return 0
+
+    return 1 if any(_run_step(step, home) != 0 for step in steps) else 0
 
 
-def announce_step(step: UpdateStep) -> None:
-    print(f"RUN {step.name}: {_display_command(step)}", flush=True)
+def _probe_remaining(home: Path) -> list[str]:
+    probes: list[tuple[str, tuple[str, ...]]] = []
+    if mas := shutil.which("mas"):
+        probes.append(("mas", (mas, "outdated")))
+    if mise := canonical_mise_executable(home):
+        probes.append((
+            "mise.outdated",
+            (mise, "outdated", "--bump", "--local", "--json"),
+        ))
+    if uv := shutil.which("uv"):
+        probes.append(("uv.tools", (uv, "tool", "list")))
+
+    def run_one(item: tuple[str, tuple[str, ...]]) -> str | None:
+        label, cmd = item
+        try:
+            r = run_process_group(cmd, cwd=home, timeout_seconds=30)
+        except OSError, subprocess.TimeoutExpired:
+            return None
+        if r.returncode != 0 or not r.stdout.strip():
+            return None
+        if label == "mise.outdated" and r.stdout.strip() in {"{}", "[]"}:
+            return None
+        return f"INFO    {label}: updates/tools present"
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        return [msg for msg in pool.map(run_one, probes) if msg]
 
 
-def run_cli(
-    argv: list[str] | None = None,
+def run_upgrade_all(repo_root: Path, home: Path, *, apply: bool = False) -> int:
+    if apply:
+        require_mutation_allowed(home)
+    rc = run_update_host(repo_root, home, apply=apply)
+    if not apply:
+        print("PLANNED verify: mise run verify")
+        return rc
+    if rc != 0:
+        return rc
+    v = run_process_group(
+        ("mise", "run", "verify"),
+        cwd=repo_root,
+        capture_output=False,
+        timeout_seconds=600,
+    )
+    for note in _probe_remaining(home):
+        print(note)
+    return v.returncode
+
+
+def run_clean(
+    home: Path,
     *,
-    only_steps: frozenset[str] | None = None,
-    skip_steps: frozenset[str] = frozenset(),
-    home: Path | None = None,
-    repo_root: Path | None = None,
+    apply: bool = False,
+    executable_finder: ExecutableFinder = shutil.which,
 ) -> int:
-    parser = argparse.ArgumentParser(
-        description="Update installed tools with explicit preview and apply modes.",
-    )
-    parser.add_argument(
-        "--apply",
-        action="store_true",
-        help="run the available updaters (default: preview only)",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        dest="as_json",
-        help="emit the report as JSON on stdout",
-    )
-    args = parser.parse_args(argv)
-    resolved_home = home or Path.home()
-    resolved_root = repo_root or Path(__file__).resolve().parents[1]
-    try:
-        apply_allowed = mutation_allowed(resolved_home)
-        report = (
-            execute_updates(
-                resolved_home,
-                capture_output=args.as_json,
-                on_start=None if args.as_json else announce_step,
-                repo_root=resolved_root,
-                only_steps=only_steps,
-                skip_steps=skip_steps,
-            )
-            if args.apply
-            else plan_updates(
-                resolved_home,
-                repo_root=resolved_root,
-                only_steps=only_steps,
-                skip_steps=skip_steps,
-            )
-        )
-        safety_failed = any(
-            result.step.name == "mise.installed-tools"
-            and result.status is Status.FAILED
-            and result.exit_code is None
-            for result in report.results
-        )
-        if args.apply and safety_failed:
-            report = replace(
-                report,
-                generate={
-                    "ok": False,
-                    "apply": False,
-                    "status": "skipped",
-                    "reason": "mise ownership preflight failed; resolve before running generate",
-                },
-            )
-        elif args.apply:
-            from .generate import execute_generate, plan_generate
-            from .generate_render import generate_document
-
-            generated = execute_generate(
-                plan_generate(resolved_root, resolved_home, network=False),
-                resolved_home,
-                capture_output=True,
-            )
-            report = replace(report, generate=generate_document(generated))
-
-    except HostPolicyError as error:
-        emit_error(
-            "update",
-            str(error),
-            as_json=args.as_json,
-            apply=args.apply,
-            code=error.code,
-        )
-        return 1
-    if args.as_json:
-        emit_json(update_document(report, apply_allowed=apply_allowed))
-    else:
-        _render(report, apply_allowed=apply_allowed)
-    return 0 if report.ok else 1
+    if apply:
+        require_mutation_allowed(home)
+    steps: list[Step] = []
+    if mise := canonical_mise_executable(home):
+        cmd = (mise, "prune", "--yes") if apply else (mise, "prune", "--dry-run")
+        steps.append(Step("mise.prune", "mise", cmd, 300, use_mise_env=True))
+    if brew := executable_finder("brew"):
+        steps.extend((
+            Step(
+                "brew.autoremove",
+                "brew",
+                (brew, "autoremove") if apply else (brew, "autoremove", "--dry-run"),
+                300,
+            ),
+            Step(
+                "brew.cleanup",
+                "brew",
+                (brew, "cleanup") if apply else (brew, "cleanup", "--dry-run"),
+                300,
+            ),
+        ))
+    if not apply:
+        for step in steps:
+            print(f"PLANNED {step.name}: {format_command(step.command)}")
+        return 0
+    return 1 if any(_run_step(step, home) != 0 for step in steps) else 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    return run_cli(argv)
+    parser = argparse.ArgumentParser(
+        description="Update host tools, advance shared baselines, or clean caches."
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, desc in (
+        ("host", "Update host package managers, locked mise tools, and native CLIs."),
+        (
+            "baseline",
+            "Advance shared mise.lock and Yazi package.toml on the maintenance host.",
+        ),
+        ("all", "Run host update, verify, and report remaining manual updates."),
+        ("clean", "Prune unused mise tool versions and Homebrew caches."),
+    ):
+        p = sub.add_parser(name, help=desc)
+        p.add_argument(
+            "--apply", action="store_true", help="Apply updates instead of previewing."
+        )
+    args = parser.parse_args(argv)
+    home = Path.home()
+    try:
+        if args.command == "host":
+            return run_update_host(REPO_ROOT, home, apply=args.apply)
+        if args.command == "baseline":
+            return run_upgrade_baseline(REPO_ROOT, home, apply=args.apply)
+        if args.command == "all":
+            return run_upgrade_all(REPO_ROOT, home, apply=args.apply)
+        return run_clean(home, apply=args.apply)
+    except (HostPolicyError, RuntimeError, ValueError) as error:
+        print(f"ERROR   {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

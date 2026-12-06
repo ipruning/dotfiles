@@ -1,0 +1,221 @@
+"""Repository integrity, lockfile, lint, shell, and secret-scan invariants."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tomllib
+from pathlib import Path
+
+import pytest
+from ruamel.yaml import YAML
+
+from scripts.common import REPO_ROOT
+from scripts.lint import lint_repo, lint_shell, scan_secrets
+
+
+def _init_git_repo(root: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(
+        ["git", "config", "user.name", "Test"],
+        cwd=root,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=root,
+        check=True,
+    )
+
+
+def test_repo_mise_lock_and_tasks() -> None:
+    config = tomllib.loads((REPO_ROOT / "mise.toml").read_text())
+    lockfile = tomllib.loads((REPO_ROOT / "mise.lock").read_text())
+
+    assert config["settings"]["auto_install"] is False
+    assert config["settings"]["lockfile"] is True
+    assert config["settings"]["lockfile_platforms"] == ["macos-arm64", "linux-x64"]
+    assert lockfile["lockfile_version"] == 4
+
+    for tool, version in config["tools"].items():
+        entries = lockfile["tools"][tool]
+        assert len(entries) == 1
+        assert entries[0]["version"] == version
+        for plat in config["settings"]["lockfile_platforms"]:
+            artifact = entries[0][f"platforms.{plat}"]
+            assert artifact["url"].startswith("https://")
+            assert artifact["checksum"].startswith("sha256:")
+
+    task_cmds: list[str] = []
+    for task in config["tasks"].values():
+        run = task.get("run")
+        items = run if isinstance(run, list) else [run]
+        task_cmds.extend(cmd for cmd in items if isinstance(cmd, str))
+    assert task_cmds
+    assert all("uv run " not in cmd for cmd in task_cmds)
+
+
+def test_global_mise_lock_and_sidecars() -> None:
+    lock_root = REPO_ROOT / "reference/.config/mise"
+    config = tomllib.loads((lock_root / "config.toml").read_text())
+    lockfile = tomllib.loads((lock_root / "mise.lock").read_text())
+
+    assert config["settings"]["auto_install"] is False
+    assert lockfile["lockfile_version"] == 4
+    version_only_backends = {"core:rust"}
+    version_only_prefixes = ("cargo:", "gem:", "go:", "npm:", "pipx:", "vfox:")
+    missing: list[str] = []
+
+    for tool in config["tools"]:
+        entries = lockfile["tools"].get(tool)
+        if not entries:
+            missing.append(f"{tool}:lock-entry")
+            continue
+        for entry in entries:
+            backend = entry["backend"]
+            if backend.startswith("npm:"):
+                assert "aube" in entry
+            if "aube" in entry:
+                assert backend.startswith("npm:")
+                pointer = entry["aube"]
+                assert set(pointer) == {"path", "digest"}
+                rel = Path(pointer["path"])
+                assert not rel.is_absolute()
+                assert ".." not in rel.parts
+                sidecar_root = (lock_root / "locks").resolve()
+                sidecar = (lock_root / rel).resolve()
+                assert sidecar.is_relative_to(sidecar_root)
+                graph = sidecar / "aube-lock.yaml"
+                manifest = sidecar / "package.json"
+                assert graph.is_file()
+                assert manifest.is_file()
+                assert pointer["digest"] == (
+                    "sha256:" + hashlib.sha256(graph.read_bytes()).hexdigest()
+                )
+                pkg = backend.removeprefix("npm:")
+                assert json.loads(manifest.read_text())["dependencies"] == {
+                    pkg: entry["version"]
+                }
+                deps = YAML(typ="safe").load(graph)["importers"]["."]["dependencies"]
+                assert deps[pkg]["specifier"] == entry["version"]
+            if "uv" in entry:
+                assert backend.startswith(("pypi:", "pipx:"))
+                pointer = entry["uv"]
+                assert set(pointer) == {"path", "digest"}
+                rel = Path(pointer["path"])
+                assert not rel.is_absolute()
+                assert ".." not in rel.parts
+                sidecar_root = (lock_root / "locks").resolve()
+                sidecar = (lock_root / rel).resolve()
+                assert sidecar.is_relative_to(sidecar_root)
+                graph = sidecar / "uv.lock"
+                manifest = sidecar / "pyproject.toml"
+                assert graph.is_file()
+                assert manifest.is_file()
+                assert pointer["digest"] == (
+                    "sha256:" + hashlib.sha256(graph.read_bytes()).hexdigest()
+                )
+                pkg = backend.split(":", 1)[1]
+                assert tomllib.loads(manifest.read_text())["project"][
+                    "dependencies"
+                ] == [f"{pkg}=={entry['version']}"]
+                assert any(
+                    item["name"] == pkg and item["version"] == entry["version"]
+                    for item in tomllib.loads(graph.read_text())["package"]
+                )
+                continue
+            if backend in version_only_backends or backend.startswith(
+                version_only_prefixes
+            ):
+                continue
+            request = config["tools"][tool]
+            systems = request.get("os") if isinstance(request, dict) else None
+            for plat in config["settings"]["lockfile_platforms"]:
+                if systems and plat.split("-")[0] not in systems:
+                    continue
+                if not entry.get(f"platforms.{plat}", {}).get("url"):
+                    missing.append(f"{tool}@{entry['version']}:{plat}")
+
+    assert missing == []
+
+
+def test_lint_repo_clean_and_catches_violations(tmp_path: Path) -> None:
+    assert lint_repo(REPO_ROOT) == []
+
+    repo = tmp_path / "repo"
+    (repo / "reference/.config/mise").mkdir(parents=True)
+    (repo / "manifest.toml").write_text(
+        '[apps.missing]\nhome = [".missing"]\n',
+    )
+    (repo / "reference/.config/mise/config.toml").write_text(
+        '[tools]\nfoo = "1.0"\n[tool_alias]\na = "npm:pkg"\nb = "npm:pkg"\n',
+    )
+    (repo / "reference/.private_secret").write_text("x\n")
+    bad_home = "/" + "Users/someone/secret"
+    (repo / "reference/notes.txt").write_text(f"path = {bad_home}\n")
+    _init_git_repo(repo)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+
+    errors = lint_repo(repo)
+    joined = "\n".join(errors)
+    assert "private file must not be tracked" in joined
+    assert "absolute home path" in joined
+    assert "no reference path exists" in joined
+    assert "duplicate backend" in joined
+
+
+def test_lint_shell_clean_and_catches_syntax_error(tmp_path: Path) -> None:
+    assert lint_shell(REPO_ROOT) == []
+
+    repo = tmp_path / "repo"
+    (repo / "shell/bash").mkdir(parents=True)
+    (repo / "shell/bash/broken.bash").write_text("if true; then\n")
+    errors = lint_shell(repo)
+    assert any("broken.bash" in err for err in errors)
+
+
+def test_scan_secrets_clean_and_catches_tracked_only(tmp_path: Path) -> None:
+    if shutil.which("gitleaks") is None:
+        pytest.skip("gitleaks not installed")
+
+    rc, output = scan_secrets(REPO_ROOT)
+    assert rc == 0, output
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    fake_pat = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+
+    # Untracked secret must be ignored by tracked-file scan.
+    (repo / "clean.txt").write_text("hello\n")
+    subprocess.run(["git", "add", "clean.txt"], cwd=repo, check=True)
+    (repo / "untracked.env").write_text(f"TOKEN={fake_pat}\n")
+    rc_clean, out_clean = scan_secrets(repo)
+    assert rc_clean == 0, out_clean
+
+    # Tracked file with an uncommitted working-tree leak must be caught.
+    (repo / "clean.txt").write_text(f"TOKEN={fake_pat}\n")
+    rc_leak, out_leak = scan_secrets(repo)
+    assert rc_leak != 0
+    assert "clean.txt" in out_leak
+
+
+def test_commands_readme_and_bootstrap_docs() -> None:
+    readme = (REPO_ROOT / "commands/README.md").read_text()
+    for entry in sorted((REPO_ROOT / "commands").iterdir()):
+        if (
+            entry.is_file()
+            and not entry.name.startswith(".")
+            and os.access(entry, os.X_OK)
+        ):
+            assert f"[{entry.name}]" in readme, (
+                f"{entry.name} missing from commands/README.md"
+            )
+
+    root_readme = (REPO_ROOT / "README.md").read_text()
+    mise_tools = tomllib.loads((REPO_ROOT / "mise.toml").read_text())["tools"]
+    for tool in mise_tools:
+        assert tool in root_readme, f"{tool} missing from README.md bootstrap section"

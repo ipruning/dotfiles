@@ -1,4 +1,4 @@
-"""Converge this host on the repository's locked global mise declaration."""
+"""Synchronize global mise config/lock safely, install locked tools, and reshim."""
 
 from __future__ import annotations
 
@@ -6,685 +6,203 @@ import argparse
 import json
 import subprocess
 import sys
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .home_paths import same_file
-from .host_policy import HostPolicyError, mutation_allowed, require_mutation_allowed
-from .mappings import MappingError
-from .mise import (
+from .common import (
+    REPO_ROOT,
+    HostPolicyError,
     canonical_mise_environment,
     canonical_mise_executable,
     canonical_mise_path,
     mise_github_environment,
+    mutation_allowed,
     parse_tool_declaration,
+    require_mutation_allowed,
+    run_process_group,
+    same_file,
 )
-from .models import Status, status_summary
-from .process import run_process_group
-from .render import emit_error, emit_json
-from .restore import (
-    RestoreReport,
-    apply_restore,
-    plan_restore,
-)
+from .sync import restore_app
 
-PREREQUISITE_TOOLS = ("go", "node", "ruby", "rust")
+PREREQUISITE_RUNTIMES = ("go", "node", "ruby", "rust")
 
 
 @dataclass(frozen=True)
-class MiseSyncStep:
-    name: str
-    command: tuple[str, ...]
-    timeout_seconds: int
-    path_prepend: tuple[Path, ...]
-    environment: tuple[tuple[str, str], ...] = ()
-
-
-@dataclass(frozen=True)
-class MiseSyncResult:
-    step: MiseSyncStep
-    status: Status
-    exit_code: int | None = None
-    duration_ms: int | None = None
-    reason: str | None = None
-
-
-@dataclass(frozen=True)
-class MiseSyncReport:
-    apply: bool
-    restore: RestoreReport
-    results: tuple[MiseSyncResult, ...]
+class MiseSafety:
     live_only_tools: tuple[str, ...] = ()
-    live_alias_overrides: tuple[tuple[str, str], ...] = ()
-    additional_global_configs: tuple[str, ...] = ()
-    configuration_error: str | None = None
+    extra_configs: tuple[Path, ...] = ()
+    error: str | None = None
 
     @property
-    def ok(self) -> bool:
-        return (
-            self.restore.ok
-            and not self.live_only_tools
-            and not self.live_alias_overrides
-            and not self.additional_global_configs
-            and self.configuration_error is None
-            and all(result.status is not Status.FAILED for result in self.results)
-        )
+    def blocked(self) -> bool:
+        return bool(self.live_only_tools or self.extra_configs or self.error)
 
 
-def tool_declaration(
-    config_path: Path,
-    *,
-    required: bool,
-    document: dict[str, object] | None = None,
-) -> tuple[frozenset[str], dict[str, str]]:
-    return parse_tool_declaration(config_path, required=required, document=document)
-
-
-def loaded_global_configs(home: Path, executable: str) -> tuple[Path, ...]:
-    command = (executable, "config", "ls", "--json", "--quiet", "-C", str(home))
-    try:
-        completed = subprocess.run(
-            command,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            env=canonical_mise_environment(home),
-            text=True,
-            timeout=30,
-        )
-    except subprocess.TimeoutExpired:
-        raise ValueError("mise config ls --json timed out after 30s") from None
-    except OSError as error:
-        raise ValueError(f"mise config ls --json failed: {error}") from error
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or f"command exited {completed.returncode}"
-        raise ValueError(f"mise config ls --json failed: {detail}")
-    try:
-        document = json.loads(completed.stdout)
-    except json.JSONDecodeError as error:
-        raise ValueError(
-            f"mise config ls --json returned invalid JSON: {error}"
-        ) from error
-    if not isinstance(document, list):
-        raise ValueError("mise config ls --json must return an array")
-
+def loaded_global_configs(home: Path, mise: str) -> tuple[Path, ...]:
+    r = subprocess.run(
+        (mise, "config", "ls", "--json", "--quiet", "-C", str(home)),
+        check=False,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env=canonical_mise_environment(home),
+        timeout=30,
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"mise config ls failed: {(r.stderr or r.stdout).strip()}")
+    doc = json.loads(r.stdout)
+    if not isinstance(doc, list):
+        raise ValueError("mise config ls returned non-list JSON")
     paths: list[Path] = []
-    for item in document:
+    for item in doc:
         if not isinstance(item, dict) or not isinstance(item.get("path"), str):
-            raise ValueError("mise config ls --json returned an invalid config entry")
-        tools = item.get("tools")
-        if not isinstance(tools, list) or not all(
-            isinstance(tool, str) for tool in tools
-        ):
-            raise ValueError("mise config ls --json returned an invalid tools entry")
-        config_path = Path(item["path"]).expanduser()
-        if not config_path.is_absolute():
-            config_path = home / config_path
-        config_path = config_path.absolute()
-        if config_path.suffix == ".toml" or tools:
-            paths.append(config_path)
+            raise ValueError("mise config ls returned invalid entry")
+        p = Path(item["path"]).expanduser()
+        if not p.is_absolute():
+            p = home / p
+        p = p.absolute()
+        if p.suffix == ".toml" or item.get("tools"):
+            paths.append(p)
     return tuple(dict.fromkeys(paths))
 
 
-def same_config_file(left: Path, right: Path) -> bool:
-    return same_file(left, right)
-
-
-def _mise_tool_safety(
-    repo_root: Path, home: Path, executable: str | None
-) -> tuple[
-    tuple[str, ...],
-    tuple[tuple[str, str], ...],
-    tuple[str, ...],
-    str | None,
-]:
-    reference_config = repo_root / "reference/.config/mise/config.toml"
-    live_config = (home / ".config/mise/config.toml").absolute()
+def check_mise_safety(repo_root: Path, home: Path, mise: str | None) -> MiseSafety:
+    """Verify linking reference/.config/mise/ will not drop live-only tools or configs."""
+    ref_cfg = repo_root / "reference/.config/mise/config.toml"
+    live_cfg = (home / ".config/mise/config.toml").absolute()
     try:
-        reference_tools, reference_aliases = tool_declaration(
-            reference_config, required=True
-        )
-        config_paths = (
-            loaded_global_configs(home, executable) if executable else (live_config,)
-        )
-        if not any(
-            same_config_file(config_path, live_config) for config_path in config_paths
-        ):
-            config_paths = (*config_paths, live_config)
-        live_tools: set[str] = set()
-        live_aliases: dict[str, str] = {}
-        for config_path in config_paths:
-            tools, aliases = tool_declaration(config_path, required=False)
-            live_tools.update(tools)
-            live_aliases.update(aliases)
-    except ValueError as error:
-        return (), (), (), str(error)
-    additional_configs = tuple(
-        sorted(
-            str(config_path)
-            for config_path in config_paths
-            if not same_config_file(config_path, live_config)
-        )
-    )
-    reference_identities = set(reference_tools)
-    for alias, backend in reference_aliases.items():
-        if alias in reference_tools:
-            reference_identities.add(backend)
-        if backend in reference_tools:
-            reference_identities.add(alias)
-    alias_overrides = tuple(
-        sorted(
-            (alias, backend)
-            for alias, backend in live_aliases.items()
-            if backend != reference_aliases.get(alias)
-        )
-    )
-    return (
-        tuple(sorted(live_tools - reference_identities)),
-        alias_overrides,
-        additional_configs,
-        None,
-    )
+        ref_tools, ref_aliases = parse_tool_declaration(ref_cfg, required=True)
+        configs = loaded_global_configs(home, mise) if mise else (live_cfg,)
+        if not any(same_file(p, live_cfg) for p in configs):
+            configs = (*configs, live_cfg)
+        extra = tuple(p for p in configs if not same_file(p, live_cfg))
+        ref_backend_to_alias = {
+            backend: alias for alias, backend in ref_aliases.items()
+        }
+        live_only: set[str] = set()
+        for cfg_path in configs:
+            if same_file(cfg_path, ref_cfg):
+                continue
+            tools, _aliases = parse_tool_declaration(cfg_path, required=False)
+            for tool in tools:
+                normalized = ref_backend_to_alias.get(tool, tool)
+                if normalized not in ref_tools and tool not in ref_tools:
+                    live_only.add(tool)
+        return MiseSafety(tuple(sorted(live_only)), extra)
+    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as error:
+        return MiseSafety(error=str(error))
 
 
-def sync_steps(home: Path) -> tuple[MiseSyncStep, ...]:
-    executable = str(canonical_mise_path(home))
-    path_prepend = (canonical_mise_path(home).parent,)
-    return (
-        MiseSyncStep(
+def run_mise_sync(
+    repo_root: Path, home: Path, *, apply: bool = False
+) -> tuple[int, list[str]]:
+    """Preview or converge global mise config, locked baseline tools, and shims."""
+    if apply:
+        require_mutation_allowed(home)
+    mise = canonical_mise_executable(home)
+    safety = check_mise_safety(repo_root, home, mise)
+    messages: list[str] = []
+
+    if safety.error:
+        messages.append(f"ERROR   mise safety: {safety.error}")
+    if safety.extra_configs:
+        messages.append(
+            "ERROR   extra global mise configs: "
+            + ", ".join(str(p) for p in safety.extra_configs)
+        )
+    if safety.live_only_tools:
+        messages.append(
+            "ERROR   live-only global tools: " + ", ".join(safety.live_only_tools)
+        )
+    if safety.blocked:
+        # Audit-only previews observe drift without failing exit code.
+        return (0 if (not apply and not mutation_allowed(home)) else 1), messages
+
+    if mise is None:
+        msg = f"canonical mise executable missing: {canonical_mise_path(home)}"
+        return 1, [f"ERROR   {msg}"]
+
+    restore_rc, restore_msgs = restore_app(repo_root, home, "mise", apply=apply)
+    messages.extend(restore_msgs)
+    if restore_rc != 0:
+        return 1, messages
+
+    steps: tuple[tuple[str, tuple[str, ...], bool], ...] = (
+        (
             "mise.runtimes",
             (
-                executable,
+                mise,
                 "install",
                 "--locked",
                 "--yes",
                 "-C",
                 str(home),
-                *PREREQUISITE_TOOLS,
+                *PREREQUISITE_RUNTIMES,
             ),
-            3600,
-            path_prepend,
+            True,
         ),
-        MiseSyncStep(
+        (
             "mise.baseline-tools",
-            (executable, "install", "--locked", "--yes", "-C", str(home)),
-            3600,
-            path_prepend,
+            (mise, "install", "--locked", "--yes", "-C", str(home)),
+            True,
         ),
-        MiseSyncStep(
-            "mise.shims",
-            (executable, "reshim", "--force", "-C", str(home)),
-            120,
-            path_prepend,
-        ),
+        ("mise.shims", (mise, "reshim", "--force", "-C", str(home)), False),
     )
+    if not apply:
+        for name, cmd, _use_gh in steps:
+            messages.append(f"PLANNED {name}: {' '.join(cmd)}")
+        return 0, messages
 
+    gh_env = mise_github_environment(home)
+    base_env = canonical_mise_environment(home)
+    failed = False
+    runtimes_failed = False
 
-def plan_mise_sync(repo_root: Path, home: Path) -> MiseSyncReport:
-    """Return the configuration changes and locked commands without applying them."""
-    restore = plan_restore(repo_root, home, "mise")
-    executable = canonical_mise_executable(home)
-    (
-        live_only_tools,
-        live_alias_overrides,
-        additional_global_configs,
-        configuration_error,
-    ) = _mise_tool_safety(repo_root, home, executable)
-    steps = sync_steps(home)
-    if not restore.ok:
-        reason = "mise configuration restore is not safe to apply"
-        results = tuple(
-            MiseSyncResult(step, Status.SKIPPED, reason=reason) for step in steps
-        )
-    elif configuration_error:
-        results = tuple(
-            MiseSyncResult(
-                step,
-                Status.SKIPPED,
-                reason="mise tool ownership cannot be inspected safely",
-            )
-            for step in steps
-        )
-    elif additional_global_configs:
-        results = tuple(
-            MiseSyncResult(
-                step,
-                Status.SKIPPED,
-                reason="additional global mise configs are active",
-            )
-            for step in steps
-        )
-    elif live_alias_overrides:
-        results = tuple(
-            MiseSyncResult(
-                step,
-                Status.SKIPPED,
-                reason="live global mise aliases differ from the shared declaration",
-            )
-            for step in steps
-        )
-    elif live_only_tools:
-        results = tuple(
-            MiseSyncResult(
-                step,
-                Status.SKIPPED,
-                reason="live global tools are absent from the shared declaration",
-            )
-            for step in steps
-        )
-    elif executable is None:
-        reason = f"{canonical_mise_path(home)} is missing, broken, or not executable"
-        results = (
-            MiseSyncResult(steps[0], Status.FAILED, reason=reason),
-            *(
-                MiseSyncResult(
-                    step,
-                    Status.SKIPPED,
-                    reason="canonical mise is unavailable",
-                )
-                for step in steps[1:]
-            ),
-        )
-    else:
-        results = tuple(MiseSyncResult(step, Status.PLANNED) for step in steps)
-    return MiseSyncReport(
-        apply=False,
-        restore=restore,
-        results=results,
-        live_only_tools=live_only_tools,
-        live_alias_overrides=live_alias_overrides,
-        additional_global_configs=additional_global_configs,
-        configuration_error=configuration_error,
-    )
-
-
-def _emit_output(step: MiseSyncStep, output: str) -> None:
-    for line in output.splitlines():
-        print(f"[{step.name}] {line}", file=sys.stderr)
-
-
-def execute_mise_sync(
-    repo_root: Path,
-    home: Path,
-    *,
-    capture_output: bool = False,
-) -> MiseSyncReport:
-    """Restore the shared declaration, install it locked, and rebuild owned shims."""
-    require_mutation_allowed(home)
-    plan = plan_mise_sync(repo_root, home)
-    if not plan.ok:
-        return MiseSyncReport(
-            apply=True,
-            restore=plan.restore,
-            results=plan.results,
-            live_only_tools=plan.live_only_tools,
-            live_alias_overrides=plan.live_alias_overrides,
-            additional_global_configs=plan.additional_global_configs,
-            configuration_error=plan.configuration_error,
-        )
-    restore = apply_restore(repo_root, home, plan.restore)
-    if not restore.ok:
-        results = tuple(
-            MiseSyncResult(
-                result.step,
-                Status.SKIPPED,
-                reason="mise configuration restore failed",
-            )
-            for result in plan.results
-        )
-        return MiseSyncReport(
-            apply=True,
-            restore=restore,
-            results=results,
-            live_only_tools=plan.live_only_tools,
-            live_alias_overrides=plan.live_alias_overrides,
-            additional_global_configs=plan.additional_global_configs,
-            configuration_error=plan.configuration_error,
-        )
-
-    results: list[MiseSyncResult] = []
-    for planned in plan.results:
-        if planned.step.name == "mise.baseline-tools" and any(
-            result.step.name == "mise.runtimes" and result.status is Status.FAILED
-            for result in results
-        ):
-            results.append(
-                MiseSyncResult(
-                    planned.step,
-                    Status.SKIPPED,
-                    reason="prerequisite runtime installation failed",
-                ),
-            )
+    for name, cmd, use_gh in steps:
+        if name == "mise.baseline-tools" and runtimes_failed:
+            messages.append(f"SKIPPED {name}: prerequisite runtimes failed")
             continue
-        started_at = time.monotonic()
-        environment = (
-            mise_github_environment(home)
-            if planned.step.name in {"mise.runtimes", "mise.baseline-tools"}
-            else canonical_mise_environment(home)
-        )
-        environment.update(planned.step.environment)
         try:
-            completed = run_process_group(
-                planned.step.command,
-                capture_output=capture_output,
-                env=environment,
-                timeout_seconds=planned.step.timeout_seconds,
+            r = run_process_group(
+                cmd,
+                env=gh_env if use_gh else base_env,
+                capture_output=False,
+                timeout_seconds=1800,
             )
-        except subprocess.TimeoutExpired:
-            reason = f"timed out after {planned.step.timeout_seconds}s"
-            results.append(
-                MiseSyncResult(
-                    planned.step,
-                    Status.FAILED,
-                    duration_ms=round((time.monotonic() - started_at) * 1000),
-                    reason=reason,
-                ),
-            )
-            continue
-        except OSError as error:
-            results.append(
-                MiseSyncResult(
-                    planned.step,
-                    Status.FAILED,
-                    duration_ms=round((time.monotonic() - started_at) * 1000),
-                    reason=str(error),
-                ),
-            )
-            continue
-        if capture_output:
-            if completed.stdout:
-                _emit_output(planned.step, completed.stdout)
-            if completed.stderr:
-                _emit_output(planned.step, completed.stderr)
-        results.append(
-            MiseSyncResult(
-                planned.step,
-                (Status.SUCCEEDED if completed.returncode == 0 else Status.FAILED),
-                exit_code=completed.returncode,
-                duration_ms=round((time.monotonic() - started_at) * 1000),
-                reason=(
-                    None
-                    if completed.returncode == 0
-                    else f"command exited {completed.returncode}"
-                ),
-            ),
-        )
-    return MiseSyncReport(
-        apply=True,
-        restore=restore,
-        results=tuple(results),
-        live_only_tools=plan.live_only_tools,
-        live_alias_overrides=plan.live_alias_overrides,
-        additional_global_configs=plan.additional_global_configs,
-        configuration_error=plan.configuration_error,
-    )
+            if r.returncode != 0:
+                messages.append(f"ERROR   {name}: exited {r.returncode}")
+                failed = True
+                if name == "mise.runtimes":
+                    runtimes_failed = True
+            else:
+                messages.append(f"OK      {name}")
+        except (OSError, subprocess.TimeoutExpired) as error:
+            messages.append(f"ERROR   {name}: {error}")
+            failed = True
+            if name == "mise.runtimes":
+                runtimes_failed = True
 
-
-def _summary(report: MiseSyncReport) -> dict[str, int]:
-    return status_summary(
-        result.status for result in (*report.restore.results, *report.results)
-    )
-
-
-def _operation_ok(
-    report: MiseSyncReport,
-    *,
-    apply_allowed: bool = True,
-) -> bool:
-    if apply_allowed:
-        return report.ok
-    return (
-        report.restore.ok
-        and report.configuration_error is None
-        and all(result.status is not Status.FAILED for result in report.results)
-    )
-
-
-def _next_commands(
-    report: MiseSyncReport,
-    *,
-    apply_allowed: bool = True,
-) -> tuple[str, ...]:
-    if not report.apply and report.ok and apply_allowed:
-        return ("mise run mise-sync -- --apply",)
-    if report.apply and report.ok:
-        return ("mise run check", "mise run diff")
-    return ()
-
-
-def _document(
-    report: MiseSyncReport,
-    *,
-    apply_allowed: bool = True,
-) -> dict[str, object]:
-    return {
-        "schema_version": 1,
-        "operation": "mise-sync",
-        "apply": report.apply,
-        "ok": _operation_ok(report, apply_allowed=apply_allowed),
-        "safety": {
-            "apply_blocked": bool(
-                report.live_only_tools
-                or report.live_alias_overrides
-                or report.additional_global_configs
-                or report.configuration_error
-            ),
-            "additional_global_configs": list(report.additional_global_configs),
-            "configuration_error": report.configuration_error,
-            "live_alias_overrides": [
-                {"alias": alias, "backend": backend}
-                for alias, backend in report.live_alias_overrides
-            ],
-            "live_only_tools": list(report.live_only_tools),
-        },
-        "changes": [
-            {
-                "reference_path": str(result.drift.reference_path),
-                "live_path": str(result.drift.live_path),
-                "kind": result.drift.kind.value,
-                "action": result.action,
-                "status": result.status.value,
-                "backup_path": (
-                    str(result.backup_path) if result.backup_path else None
-                ),
-                "reason": result.reason,
-            }
-            for result in report.restore.results
-        ],
-        "steps": [
-            {
-                "name": result.step.name,
-                "command": list(result.step.command),
-                "environment": {
-                    "PATH_prepend": [
-                        str(directory) for directory in result.step.path_prepend
-                    ],
-                    "variables": dict(result.step.environment),
-                },
-                "status": result.status.value,
-                "exit_code": result.exit_code,
-                "duration_ms": result.duration_ms,
-                "reason": result.reason,
-            }
-            for result in report.results
-        ],
-        "summary": _summary(report),
-        "next": list(_next_commands(report, apply_allowed=apply_allowed)),
-    }
-
-
-def _display_command(step: MiseSyncStep) -> str:
-    path = ":".join(str(directory) for directory in step.path_prepend)
-    environment = " ".join(f"{key}={value}" for key, value in step.environment)
-    prefix = f"PATH={path}:$PATH"
-    if environment:
-        prefix = f"{prefix} {environment}"
-    return f"{prefix} {' '.join(step.command)}"
-
-
-def _render(report: MiseSyncReport, *, apply_allowed: bool = True) -> None:
-    if report.configuration_error:
-        print(
-            f"BLOCKED   mise ownership inspection: {report.configuration_error}",
-            file=sys.stderr,
-        )
-    if report.additional_global_configs:
-        label = "BLOCKED" if apply_allowed else "OBSERVED"
-        stream = sys.stderr if apply_allowed else sys.stdout
-        print(f"{label:9} additional global mise configs:", file=stream)
-        for config_path in report.additional_global_configs:
-            print(f"          {config_path}", file=stream)
-        if apply_allowed:
-            print(
-                "          Move shared declarations into the tracked global config and "
-                "remove the additional source explicitly; then preview again.",
-                file=sys.stderr,
-            )
-    if report.live_only_tools:
-        label = "BLOCKED" if apply_allowed else "OBSERVED"
-        stream = sys.stderr if apply_allowed else sys.stdout
-        print(
-            f"{label:9} live-only global mise tools: "
-            + ", ".join(report.live_only_tools),
-            file=stream,
-        )
-        if apply_allowed:
-            print(
-                "          Move project/service tools to their owner, add genuinely shared "
-                "tools to reference, or remove them explicitly; then preview again.",
-                file=sys.stderr,
-            )
-    if report.live_alias_overrides:
-        label = "BLOCKED" if apply_allowed else "OBSERVED"
-        stream = sys.stderr if apply_allowed else sys.stdout
-        print(f"{label:9} untracked global mise alias backends:", file=stream)
-        for alias, backend in report.live_alias_overrides:
-            print(f"          {alias} -> {backend}", file=stream)
-        if apply_allowed:
-            print(
-                "          Track the alias or its historical backend explicitly, or "
-                "remove the live override; then preview again.",
-                file=sys.stderr,
-            )
-    for result in report.restore.results:
-        stream = sys.stderr if result.status is Status.FAILED else sys.stdout
-        print(
-            f"{result.status.value.upper():9} config {result.drift.live_path}",
-            file=stream,
-        )
-        if result.backup_path:
-            print(f"          backup: {result.backup_path}", file=stream)
-        if result.reason:
-            print(f"          reason: {result.reason}", file=stream)
-    for result in report.results:
-        label = result.status.value.upper()
-        detail = (
-            _display_command(result.step)
-            if result.status is Status.PLANNED
-            else result.reason
-        )
-        stream = sys.stderr if result.status is Status.FAILED else sys.stdout
-        print(
-            f"{label:9} {result.step.name}{f': {detail}' if detail else ''}",
-            file=stream,
-        )
-    summary = _summary(report)
-    rendered = ", ".join(f"{count} {status}" for status, count in summary.items())
-    print(f"Summary: {rendered or 'no changes'}")
-    if not report.apply and _operation_ok(report, apply_allowed=apply_allowed):
-        if apply_allowed:
-            print(
-                "No files changed and no commands ran. Re-run with --apply to converge mise."
-            )
-        else:
-            print("No files changed or commands run. Host policy disables mise apply.")
-    if next_commands := _next_commands(report, apply_allowed=apply_allowed):
-        print("Next:")
-        for command in next_commands:
-            print(f"  {command}")
+    return (1 if failed else 0), messages
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Converge global mise configuration, locked tools, and shims.",
+        description="Converge global mise config, locked tools, and shims."
     )
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="back up and link configuration, install locked tools, and reshim",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        dest="as_json",
-        help="emit the report as JSON on stdout",
+        help="Apply config links and install locked tools.",
     )
     args = parser.parse_args(argv)
-    repo_root = Path(__file__).resolve().parents[1]
-    home = Path.home()
     try:
-        apply_allowed = mutation_allowed(home)
-        report = (
-            execute_mise_sync(repo_root, home, capture_output=args.as_json)
-            if args.apply
-            else plan_mise_sync(repo_root, home)
-        )
+        rc, lines = run_mise_sync(REPO_ROOT, Path.home(), apply=args.apply)
+        for line in lines:
+            print(line, file=sys.stderr if line.startswith("ERROR") else sys.stdout)
+        return rc
     except HostPolicyError as error:
-        emit_error(
-            "mise-sync",
-            str(error),
-            as_json=args.as_json,
-            apply=args.apply,
-            code=error.code,
-        )
+        print(f"ERROR   {error}", file=sys.stderr)
         return 1
-    except MappingError as error:
-        emit_error("mise-sync", str(error), as_json=args.as_json, apply=args.apply)
-        return 1
-    if args.as_json:
-        emit_json(_document(report, apply_allowed=apply_allowed))
-        if report.configuration_error:
-            print(
-                f"[mise.safety] FAIL {report.configuration_error}",
-                file=sys.stderr,
-            )
-        if apply_allowed and report.additional_global_configs:
-            print(
-                "[mise.safety] FAIL additional global configs: "
-                + ", ".join(report.additional_global_configs),
-                file=sys.stderr,
-            )
-        if apply_allowed and report.live_only_tools:
-            print(
-                "[mise.safety] FAIL live-only global tools: "
-                + ", ".join(report.live_only_tools),
-                file=sys.stderr,
-            )
-        if apply_allowed and report.live_alias_overrides:
-            print(
-                "[mise.safety] FAIL untracked alias backends: "
-                + ", ".join(
-                    f"{alias} -> {backend}"
-                    for alias, backend in report.live_alias_overrides
-                ),
-                file=sys.stderr,
-            )
-        for result in report.restore.results:
-            if result.status is Status.FAILED:
-                print(
-                    f"[mise.config] FAIL {result.drift.live_path}: {result.reason}",
-                    file=sys.stderr,
-                )
-        for result in report.results:
-            if result.status is Status.FAILED:
-                print(
-                    f"[{result.step.name}] FAIL {result.reason}",
-                    file=sys.stderr,
-                )
-    else:
-        _render(report, apply_allowed=apply_allowed)
-    return 0 if _operation_ok(report, apply_allowed=apply_allowed) else 1
 
 
 if __name__ == "__main__":

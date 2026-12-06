@@ -44,15 +44,15 @@ _.python.venv = { path = ".venv" }
 
 [tasks.diff]
 description = "Report configuration drift without changing files"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.diff "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.sync diff "$@"'
 
 [tasks.restore]
 description = "Preview or apply one reference application"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.restore "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.sync restore "$@"'
 
 [tasks.adopt]
 description = "Preview or adopt one application's live configuration into the reference"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.adopt "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.sync adopt "$@"'
 
 [tasks.check]
 description = "Inspect this host's required and optional capabilities"
@@ -60,27 +60,27 @@ run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.check "$@"'
 
 [tasks.doctor]
 description = "Aggregate read-only repository and host health checks"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.doctor "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.check --all "$@"'
 
 [tasks.clean]
 description = "Preview or apply package-manager cleanup"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.clean "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.update clean "$@"'
 
 [tasks.setup-linux-lite]
 description = "Preview or apply the Linux Lite Bash startup block and Git include"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.setup_linux_lite "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.host setup-linux-lite "$@"'
 
 [tasks.update]
 description = "Preview or apply host tool updates"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.update "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.update host "$@"'
 
 [tasks.upgrade-tools]
 description = "Preview or advance the shared mise and Yazi plugin baselines on the maintenance host"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.upgrade_tools "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.update baseline "$@"'
 
 [tasks.upgrade-all]
 description = "Preview or apply a full software upgrade and verification"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.upgrade_all "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.update all "$@"'
 
 [tasks.mise-sync]
 description = "Preview or converge global mise configuration, locked tools, and shims"
@@ -92,19 +92,19 @@ run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.generate "$@"'
 
 [tasks.inventory]
 description = "Preview or snapshot installed host software into inventory/<host>/"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.inventory "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.host inventory "$@"'
 
 [tasks.zsh-profile]
 description = "Profile Zsh startup time"
 run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.zsh_profile "$@"'
 
 [tasks.lint]
-description = "Inspect repository paths, mappings, and symlinks"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.lint "$@"'
+description = "Inspect repository paths, manifest, and symlinks"
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.lint repo "$@"'
 
 [tasks.shell]
 description = "Check shell files with syntax and ShellCheck gates"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.shell "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.lint shell "$@"'
 
 [tasks.format]
 description = "Check Python, TOML, and Markdown formatting and style"
@@ -154,8 +154,8 @@ description = "Check Python types"
 run = "ty check scripts tests"
 
 [tasks.secrets]
-description = "Scan tracked files in HEAD for hardcoded secrets"
-run = "gitleaks git --no-banner --redact --log-opts=-1"
+description = "Scan all tracked working-tree files for hardcoded secrets"
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.lint secrets "$@"'
 
 [tasks.workflows]
 description = "Check GitHub Actions workflows for errors and security issues"
