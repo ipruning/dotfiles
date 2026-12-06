@@ -13,11 +13,17 @@ typeset -U path
 # at each call, while `mise activate` would pin version directories into PATH.
 _dotfiles_core_path() {
   if [[ ${OSTYPE:-} == darwin* ]]; then
-    # Rex's macOS bundle keeps its CLI under Application Support and only adds
-    # REX_BIN_DIR inside Rex-hosted shells. Expose it here so IDE terminals and
-    # inbound SSH sessions can invoke `rex` too.
+    # Rex's macOS bundle keeps its CLI under Application Support (Versions/Current)
+    # or inside /Applications/Rex.app's helper bundle, and only adds REX_BIN_DIR
+    # inside Rex-hosted shells. Expose it here so IDE terminals and inbound SSH
+    # sessions can invoke `rex` too.
     local rex_bin="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
-    [[ -d "$rex_bin" ]] && path=("$rex_bin" $path)
+    local rex_app_bin="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS"
+    if [[ -d "$rex_bin" ]]; then
+      path=("$rex_bin" $path)
+    elif [[ -d "$rex_app_bin" ]]; then
+      path=("$rex_app_bin" $path)
+    fi
     # Intel Homebrew, Apple Silicon Homebrew. Add bin and sbin when present so
     # restored dotfiles work across Macs without conditional edits.
     [[ -d /usr/local/sbin ]] && path=(/usr/local/sbin $path)
