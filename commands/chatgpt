@@ -25,9 +25,9 @@ delay 2
 tell application "System Events"
     keystroke "p"
     delay 0.5
-    key code 53 using {{shift down}}
+    key code 53 using {shift down}
     delay 0.5
-    keystroke "v" using {{command down}}
+    keystroke "v" using {command down}
     delay 0.5
     keystroke return
 end tell

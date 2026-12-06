@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import unicodedata
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -100,18 +101,39 @@ def _run_autocorrect(text: str) -> str:
 
 
 def format_text(text: str, options: Options) -> str:
-    output: list[str] = []
-    for part in _BLANK_SEP_RE.split(text):
-        if (
-            not part
-            or _BLANK_SEP_RE.fullmatch(part)
-            or (not options.all_text and not _has_cjk_context(part))
-        ):
-            output.append(part)
+    parts = _BLANK_SEP_RE.split(text)
+    target_indices: list[int] = [
+        index
+        for index, part in enumerate(parts)
+        if part
+        and not _BLANK_SEP_RE.fullmatch(part)
+        and (options.all_text or _has_cjk_context(part))
+    ]
+    if not target_indices:
+        return text
+
+    if options.autocorrect:
+        if len(target_indices) == 1:
+            idx = target_indices[0]
+            parts[idx] = _run_autocorrect(parts[idx])
         else:
-            formatted = _run_autocorrect(part) if options.autocorrect else part
-            output.append(_convert_quotes(formatted, options.ascii_double))
-    return "".join(output)
+            sentinel = f"ACSEP_{uuid.uuid4().hex}"
+            while sentinel in text:
+                sentinel = f"ACSEP_{uuid.uuid4().hex}"
+            delimiter = f"\n\n{sentinel}\n\n"
+            joined = delimiter.join(parts[idx] for idx in target_indices)
+            formatted_joined = _run_autocorrect(joined)
+            pieces = formatted_joined.split(delimiter)
+            if len(pieces) == len(target_indices):
+                for idx, piece in zip(target_indices, pieces, strict=True):
+                    parts[idx] = piece
+            else:
+                for idx in target_indices:
+                    parts[idx] = _run_autocorrect(parts[idx])
+
+    for idx in target_indices:
+        parts[idx] = _convert_quotes(parts[idx], options.ascii_double)
+    return "".join(parts)
 
 
 def _read_input(files: list[str]) -> str:

@@ -667,11 +667,7 @@ def _doctor_report() -> dict:
         p = Path(spath)
         ok = p.is_dir()
         add_check("sources", sname, ok, spath)
-        skill_count = 0
-        if ok:
-            skill_count = sum(
-                1 for d in p.iterdir() if d.is_dir() and (d / "SKILL.md").exists()
-            )
+        skill_count = sum(1 for _ in _iter_skill_files(p)) if ok else 0
         source_details.append(
             {
                 "name": sname,

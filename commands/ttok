@@ -11,12 +11,19 @@ import sys
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-import tiktoken
-
 MAX_CLIPBOARD_PATHS = 100
 
 
+def _count_files(encoding, paths: list[Path]) -> int:
+    return sum(
+        len(encoding.encode(path.read_text(errors="replace"), disallowed_special=()))
+        for path in paths
+    )
+
+
 def count_request(args: list[str], stdin_text: str, base_dir: Path) -> int:
+    import tiktoken
+
     encoding = tiktoken.get_encoding("o200k_base")
 
     def resolve(raw: str) -> Path:
@@ -28,22 +35,18 @@ def count_request(args: list[str], stdin_text: str, base_dir: Path) -> int:
     if args:
         paths = [resolve(arg) for arg in args]
         if all(path.is_file() for path in paths):
-            return sum(
-                len(encoding.encode(path.read_text(errors="replace"), disallowed_special=()))
-                for path in paths
-            )
+            return _count_files(encoding, paths)
         text = " ".join(args)
     else:
         text = stdin_text
         lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
         paths = [resolve(line) for line in lines]
-        if lines and len(lines) <= MAX_CLIPBOARD_PATHS and all(
-            path.is_file() for path in paths
+        if (
+            lines
+            and len(lines) <= MAX_CLIPBOARD_PATHS
+            and all(path.is_file() for path in paths)
         ):
-            return sum(
-                len(encoding.encode(path.read_text(errors="replace"), disallowed_special=()))
-                for path in paths
-            )
+            return _count_files(encoding, paths)
     return len(encoding.encode(text, disallowed_special=()))
 
 

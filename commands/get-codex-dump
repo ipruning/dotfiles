@@ -35,7 +35,7 @@ def format_tag(tag: str, content: str, **attrs: str) -> str:
 def extract_message_text(content: list[dict]) -> str:
     parts = []
     for item in content:
-        if item.get("type") == "input_text":
+        if item.get("type") in ("input_text", "output_text"):
             parts.append(item.get("text", ""))
     return "\n".join(parts)
 

@@ -3,14 +3,8 @@
 # requires-python = ">=3.11"
 # ///
 
-import logging
 import os
 import sys
-
-
-def _setup_logger():
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-    return logging.getLogger(__name__)
 
 
 def _read_text_file(path: str) -> str:
@@ -29,31 +23,30 @@ def _maybe_read_user_instructions_from_args(args: list[str]) -> str | None:
     - pmt --file /path/to/prompt.md
     - pmt -f /path/to/prompt.md
     """
-    log = logging.getLogger(__name__)
     if not args:
         return None
 
     if args[0] in {"-f", "--file"}:
         if len(args) < 2:
-            log.error("Missing path after %s", args[0])
-            return None
+            print(f"ERROR: Missing path after {args[0]}", file=sys.stderr)
+            raise SystemExit(1)
         path = args[1]
         try:
             return _read_text_file(path).rstrip()
         except OSError as e:
-            log.error("Failed to read file %r: %s", path, e)
-            return None
+            print(f"ERROR: Failed to read file {path!r}: {e}", file=sys.stderr)
+            raise SystemExit(1) from None
 
     if len(args) == 1 and args[0].startswith("@"):
         path = args[0][1:]
         if not path:
-            log.error("Missing path after '@'")
-            return None
+            print("ERROR: Missing path after '@'", file=sys.stderr)
+            raise SystemExit(1)
         try:
             return _read_text_file(path).rstrip()
         except OSError as e:
-            log.error("Failed to read file %r: %s", path, e)
-            return None
+            print(f"ERROR: Failed to read file {path!r}: {e}", file=sys.stderr)
+            raise SystemExit(1) from None
 
     if len(args) == 1:
         path = args[0]
@@ -62,8 +55,8 @@ def _maybe_read_user_instructions_from_args(args: list[str]) -> str | None:
             try:
                 return _read_text_file(path).rstrip()
             except OSError as e:
-                log.error("Failed to read file %r: %s", path, e)
-                return None
+                print(f"ERROR: Failed to read file {path!r}: {e}", file=sys.stderr)
+                raise SystemExit(1) from None
 
     return None
 
@@ -103,5 +96,4 @@ def main(args: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    logger: logging.Logger = _setup_logger()
     main(sys.argv[1:])
