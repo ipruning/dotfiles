@@ -2,6 +2,7 @@
 
 local TERMINAL = "com.superlogical.terminal"
 local SHELL_FLAVOR = "com.superlogical.terminal.shell"
+local TUNNEL = "com.superlogical.tunnel"
 
 local LABELED_APPS = {
   agy = true,
@@ -142,15 +143,146 @@ if os.path.isdir(dev):
 print(json.dumps({"home": home, "items": items}))
 ]]
 
-local function list_projects(ctx)
+local function server_ref_from_ctx(ctx)
+  if not ctx or ctx.server == nil then
+    return nil
+  end
+  if type(ctx.server) == "string" then
+    return ctx.server ~= "" and ctx.server or nil
+  end
+  if type(ctx.server) == "table" then
+    return ctx.server.label or ctx.server.endpoint or ctx.server.address
+  end
+  return nil
+end
+
+local function exec_in_session(ctx, argv, opts)
   local r, err
   if rex.exec.session then
-    r, err = rex.exec.session({ "/usr/bin/python3", "-c", SCAN_PROJECTS_PY }, { timeout = 3 })
+    r, err = rex.exec.session(argv, opts)
   end
-  local is_remote = ctx ~= nil and ctx.server ~= nil
-  if not r and not is_remote then
-    r, err = rex.exec({ "/usr/bin/python3", "-c", SCAN_PROJECTS_PY }, { timeout = 3 })
+  if not r and not server_ref_from_ctx(ctx) then
+    r, err = rex.exec(argv, opts)
   end
+  return r, err
+end
+
+local function file_exists(path)
+  local fh = io.open(path, "r")
+  if fh then
+    fh:close()
+    return true
+  end
+  return false
+end
+
+local function socket_exists(path)
+  if type(path) ~= "string" or path == "" then
+    return false
+  end
+  local r = rex.exec({ "/bin/test", "-S", path }, { timeout = 1 })
+  return r ~= nil and r.ok == true
+end
+
+local function find_rex_bin()
+  local home = os.getenv("HOME") or ""
+  local bin_dir = os.getenv("REX_BIN_DIR")
+  local candidates = {}
+  if bin_dir and bin_dir ~= "" then
+    candidates[#candidates + 1] = bin_dir .. "/rex"
+  end
+  if home ~= "" then
+    candidates[#candidates + 1] = home
+      .. "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+    candidates[#candidates + 1] = home .. "/.local/bin/rex"
+  end
+  candidates[#candidates + 1] = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+  candidates[#candidates + 1] = "/usr/local/bin/rex"
+  for _, p in ipairs(candidates) do
+    if file_exists(p) then
+      return p
+    end
+  end
+  return "rex"
+end
+
+local function find_zed_bin()
+  local candidates = {
+    "/Applications/Zed.app/Contents/MacOS/cli",
+    "/opt/homebrew/bin/zed",
+    "/usr/local/bin/zed",
+  }
+  for _, p in ipairs(candidates) do
+    if file_exists(p) then
+      return p
+    end
+  end
+  return "zed"
+end
+
+local function find_ssh_agent_sock()
+  local home = os.getenv("HOME") or ""
+  if home ~= "" then
+    local op_sock = home .. "/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+    if socket_exists(op_sock) then
+      return op_sock
+    end
+  end
+  local env_sock = os.getenv("SSH_AUTH_SOCK")
+  if env_sock and env_sock ~= "" and not env_sock:find("/rex/agent/", 1, true) and socket_exists(env_sock) then
+    return env_sock
+  end
+  return nil
+end
+
+local function ssh_target_from_endpoint(endpoint)
+  if type(endpoint) ~= "string" then
+    return nil
+  end
+  local rest = endpoint:match("^ssh://(.+)$")
+  if not rest then
+    return nil
+  end
+  -- Strip optional remote socket path (ssh://user@host:port/path/to/sock)
+  return rest:match("^([^/]+)")
+end
+
+local function resolve_remote_ssh_target(server_ref)
+  local direct = ssh_target_from_endpoint(server_ref)
+  if direct then
+    return direct
+  end
+
+  local r = rex.exec({ find_rex_bin(), "hosts", "list", "--json" }, { timeout = 3 })
+  if r and r.ok then
+    local decoded = rex.json.decode(r.stdout or "")
+    local hosts = type(decoded) == "table" and decoded.hosts or nil
+    if type(hosts) == "table" then
+      local lower_ref = type(server_ref) == "string" and server_ref:lower() or nil
+      local remote_status = rex.call("server.status")
+      local remote_host_id = remote_status and remote_status.host_id or nil
+
+      for _, entry in ipairs(hosts) do
+        local h = entry.host or entry
+        local label_match = lower_ref and type(h.label) == "string" and h.label:lower() == lower_ref
+        local id_match = remote_host_id and h.host_id == remote_host_id
+        if label_match or id_match then
+          for _, ep in ipairs(h.endpoints or {}) do
+            local target = ssh_target_from_endpoint(ep)
+            if target then
+              return target
+            end
+          end
+        end
+      end
+    end
+  end
+
+  return server_ref
+end
+
+local function list_projects(ctx)
+  local r, err = exec_in_session(ctx, { "/usr/bin/python3", "-c", SCAN_PROJECTS_PY }, { timeout = 3 })
   if not r or not r.ok then
     return {}, nil, err or "failed to list projects"
   end
@@ -163,6 +295,85 @@ local function list_projects(ctx)
   end
   return decoded, nil, nil
 end
+
+local INSPECT_GIT_PY = [[
+import json, os, subprocess, sys
+
+cwd = sys.argv[1]
+def git(*args):
+    p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
+    return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+rc, top, _ = git("rev-parse", "--show-toplevel")
+if rc != 0 or not top:
+    print(json.dumps({"ok": False, "error": "Current pane is not inside a Git repository"}))
+    sys.exit(0)
+
+rc_c, common, _ = git("rev-parse", "--git-common-dir")
+if rc_c == 0 and common:
+    common_abs = common if os.path.isabs(common) else os.path.abspath(os.path.join(cwd, common))
+    main_root = os.path.dirname(common_abs) if os.path.basename(common_abs) == ".git" else top
+else:
+    main_root = top
+
+repo_name = os.path.basename(main_root.rstrip("/"))
+parent_dir = os.path.dirname(main_root.rstrip("/"))
+_, branch, _ = git("rev-parse", "--abbrev-ref", "HEAD")
+
+print(json.dumps({
+    "ok": True,
+    "repo_root": top,
+    "main_root": main_root,
+    "repo_name": repo_name,
+    "worktrees_dir": os.path.join(parent_dir, f"{repo_name}-worktrees"),
+    "current_branch": branch,
+}))
+]]
+
+local CREATE_WORKTREE_PY = [[
+import json, os, re, subprocess, sys
+
+repo_root, worktrees_dir, raw_branch = sys.argv[1], sys.argv[2], sys.argv[3].strip()
+if not raw_branch or ".." in raw_branch or raw_branch.startswith(("-", "/", ".")):
+    print(json.dumps({"ok": False, "error": f"Invalid branch name: {raw_branch!r}"}))
+    sys.exit(0)
+
+slug = re.sub(r"[^A-Za-z0-9._-]+", "-", raw_branch.replace("/", "-")).strip(".-")
+if not slug:
+    print(json.dumps({"ok": False, "error": f"Invalid branch name: {raw_branch!r}"}))
+    sys.exit(0)
+
+wt_path = os.path.join(worktrees_dir, slug)
+
+def git(*args):
+    p = subprocess.run(["git", "-C", repo_root, *args], capture_output=True, text=True)
+    return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+if os.path.isdir(wt_path):
+    rc = subprocess.run(["git", "-C", wt_path, "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True).returncode
+    if rc == 0:
+        print(json.dumps({"ok": True, "path": wt_path, "slug": slug, "branch": raw_branch, "reused": True}))
+        sys.exit(0)
+    print(json.dumps({"ok": False, "error": f"Path already exists and is not a worktree: {wt_path}"}))
+    sys.exit(0)
+
+os.makedirs(worktrees_dir, exist_ok=True)
+has_local = git("show-ref", "--verify", "--quiet", f"refs/heads/{raw_branch}")[0] == 0
+has_remote = git("show-ref", "--verify", "--quiet", f"refs/remotes/origin/{raw_branch}")[0] == 0
+
+if has_local:
+    rc, _, err = git("worktree", "add", wt_path, raw_branch)
+elif has_remote:
+    rc, _, err = git("worktree", "add", "--track", "-b", raw_branch, wt_path, f"origin/{raw_branch}")
+else:
+    rc, _, err = git("worktree", "add", "-b", raw_branch, wt_path)
+
+if rc != 0:
+    print(json.dumps({"ok": False, "error": err or "git worktree add failed"}))
+    sys.exit(0)
+
+print(json.dumps({"ok": True, "path": wt_path, "slug": slug, "branch": raw_branch, "reused": False}))
+]]
 
 local function expand_tilde(path, session_home, is_remote)
   local home = session_home or (not is_remote and os.getenv("HOME") or nil)
@@ -199,6 +410,70 @@ local AGENT_CHOICES = {
   { id = "shell", title = "Shell", subtitle = "Plain shell in current directory", icon = "terminal" },
 }
 
+local function pick_workspace_preset(title)
+  local preset_items = {}
+  local by_id = {}
+  for _, p in ipairs(WORKSPACE_PRESETS) do
+    by_id[p.id] = p
+    preset_items[#preset_items + 1] = {
+      id = p.id,
+      title = p.title,
+      subtitle = p.subtitle,
+      icon = p.icon,
+    }
+  end
+
+  local choice = rex.ui.pick{
+    title = "Layout for " .. title,
+    placeholder = "Choose agent or layout…",
+    items = preset_items,
+  }
+  if choice == nil then
+    return nil, nil
+  end
+  return choice, by_id[choice]
+end
+
+local function open_workspace_window(ctx, dir, title, preset)
+  local layout
+  if preset.id == "shell" then
+    layout = rex.layout.block{
+      flavor = SHELL_FLAVOR,
+      options = { cwd = dir },
+    }
+  else
+    local left_opts = { cwd = dir }
+    local right_opts = { cwd = dir }
+    if preset.cmd then
+      left_opts.initial_input = preset.cmd
+    end
+    if preset.right_cmd then
+      right_opts.initial_input = preset.right_cmd
+    end
+    layout = rex.layout.horizontal(
+      0.55,
+      rex.layout.block{ flavor = SHELL_FLAVOR, options = left_opts },
+      rex.layout.block{ flavor = SHELL_FLAVOR, options = right_opts }
+    )
+  end
+
+  local win, err = rex.session.new_window{
+    window_label = title,
+    focus = true,
+    layout = layout,
+  }
+  if err ~= nil then
+    error(err, 0)
+  end
+  if ctx and ctx.client_id and ctx.session_id and win and win.window_id then
+    pcall(rex.client.queue, "session.select", {
+      session_id = ctx.session_id,
+      window_id = win.window_id,
+    })
+  end
+  return win
+end
+
 rex.action{
   name = "open_project",
   title = "Project: Open Workspace…",
@@ -206,7 +481,7 @@ rex.action{
   category = "Workspace",
   keywords = "project repo worktree agent agy claude codex amp pi",
   run = function(ctx)
-    local is_remote = ctx ~= nil and ctx.server ~= nil
+    local is_remote = server_ref_from_ctx(ctx) ~= nil
     local projects, session_home = list_projects(ctx)
     local picked = rex.ui.pick{
       title = "Open project",
@@ -221,65 +496,79 @@ rex.action{
     local dir = type(picked) == "table" and expand_tilde(picked.text, session_home, is_remote) or picked
     local title = short_dir_name(dir, session_home) or "workspace"
 
-    local preset_items = {}
-    local by_id = {}
-    for _, p in ipairs(WORKSPACE_PRESETS) do
-      by_id[p.id] = p
-      preset_items[#preset_items + 1] = {
-        id = p.id,
-        title = p.title,
-        subtitle = p.subtitle,
-        icon = p.icon,
-      }
-    end
-
-    local choice = rex.ui.pick{
-      title = "Layout for " .. title,
-      placeholder = "Choose agent or layout…",
-      items = preset_items,
-    }
-    if choice == nil then
+    local choice, preset = pick_workspace_preset(title)
+    if not preset then
       return
     end
 
-    local preset = by_id[choice]
-    local layout
-    if preset.id == "shell" then
-      layout = rex.layout.block{
-        flavor = SHELL_FLAVOR,
-        options = { cwd = dir },
-      }
-    else
-      local left_opts = { cwd = dir }
-      local right_opts = { cwd = dir }
-      if preset.cmd then
-        left_opts.initial_input = preset.cmd
-      end
-      if preset.right_cmd then
-        right_opts.initial_input = preset.right_cmd
-      end
-      layout = rex.layout.horizontal(
-        0.55,
-        rex.layout.block{ flavor = SHELL_FLAVOR, options = left_opts },
-        rex.layout.block{ flavor = SHELL_FLAVOR, options = right_opts }
-      )
+    local win = open_workspace_window(ctx, dir, title, preset)
+    return { window_id = win.window_id, dir = dir, preset = choice }
+  end,
+}
+
+rex.action{
+  name = "open_worktree",
+  title = "Worktree: New Git Worktree…",
+  description = "Create a Git worktree from the current repository and open an AI workspace tab",
+  category = "Workspace",
+  keywords = "git worktree branch workspace agent agy claude codex amp",
+  run = function(ctx)
+    if not ctx or not ctx.block_id then
+      error("Focus a terminal pane inside a Git repository first", 0)
+    end
+    local cwd = resolve_block_info(ctx.block_id)
+    if not cwd then
+      error("Could not determine current working directory", 0)
     end
 
-    local win, err = rex.session.new_window{
-      window_label = title,
-      focus = true,
-      layout = layout,
+    local inspect_res, inspect_err = exec_in_session(
+      ctx,
+      { "/usr/bin/python3", "-c", INSPECT_GIT_PY, cwd },
+      { timeout = 5 }
+    )
+    if not inspect_res or not inspect_res.ok then
+      error(inspect_err or "Failed to inspect Git repository", 0)
+    end
+    local info = rex.json.decode(inspect_res.output or inspect_res.stdout or "")
+    if type(info) ~= "table" or not info.ok then
+      error((type(info) == "table" and info.error) or "Current pane is not inside a Git repository", 0)
+    end
+
+    local branch = rex.ui.input{
+      title = "New worktree (" .. info.repo_name .. ")",
+      placeholder = "Branch name (e.g. feat/my-change)…",
     }
-    if err ~= nil then
-      error(err, 0)
+    if not branch or branch == "" then
+      return
     end
-    if ctx and ctx.client_id and ctx.session_id and win and win.window_id then
-      pcall(rex.client.queue, "session.select", {
-        session_id = ctx.session_id,
-        window_id = win.window_id,
-      })
+
+    local choice, preset = pick_workspace_preset(info.repo_name .. "/" .. branch)
+    if not preset then
+      return
     end
-    return { window_id = win.window_id, dir = dir, preset = choice }
+
+    local create_res, create_err = exec_in_session(
+      ctx,
+      { "/usr/bin/python3", "-c", CREATE_WORKTREE_PY, info.repo_root, info.worktrees_dir, branch },
+      { timeout = 15 }
+    )
+    if not create_res or not create_res.ok then
+      error(create_err or "Failed to create Git worktree", 0)
+    end
+    local created = rex.json.decode(create_res.output or create_res.stdout or "")
+    if type(created) ~= "table" or not created.ok then
+      error((type(created) == "table" and created.error) or "Failed to create Git worktree", 0)
+    end
+
+    local win_title = info.repo_name .. "/" .. created.slug
+    local win = open_workspace_window(ctx, created.path, win_title, preset)
+    return {
+      window_id = win.window_id,
+      dir = created.path,
+      branch = created.branch,
+      reused = created.reused,
+      preset = choice,
+    }
   end,
 }
 
@@ -373,5 +662,236 @@ rex.action{
       end
     end
     return { updated = updated }
+  end,
+}
+
+rex.action{
+  name = "forward_ssh_agent",
+  title = "SSH: Forward Local Agent to Session",
+  description = "Forward this machine's SSH agent (1Password or SSH_AUTH_SOCK) into every terminal in the current session",
+  category = "Remote",
+  keywords = "ssh agent 1password forward git push key remote",
+  run = function(ctx)
+    if not ctx or not ctx.session_id then
+      error("No active session to forward SSH agent into", 0)
+    end
+    local sock = find_ssh_agent_sock()
+    if not sock then
+      error("No local SSH agent socket found (1Password or SSH_AUTH_SOCK)", 0)
+    end
+
+    local server_ref = server_ref_from_ctx(ctx)
+    local argv = { find_rex_bin() }
+    if server_ref then
+      argv[#argv + 1] = "-S"
+      argv[#argv + 1] = server_ref
+    end
+    argv[#argv + 1] = "-s"
+    argv[#argv + 1] = ctx.session_id
+    argv[#argv + 1] = "forward"
+    argv[#argv + 1] = "ssh-agent"
+    argv[#argv + 1] = "--agent"
+    argv[#argv + 1] = sock
+
+    local handle, err = rex.exec.start(argv, {
+      detach = true,
+      stdout = false,
+      stderr = false,
+    })
+    if not handle then
+      error("Failed to start SSH agent forward: " .. tostring(err), 0)
+    end
+    return {
+      session_id = ctx.session_id,
+      server = server_ref or "local",
+      agent = sock,
+      pid = handle.pid,
+    }
+  end,
+}
+
+rex.action{
+  name = "stop_ssh_agent",
+  title = "SSH: Stop Agent Forward",
+  description = "Stop the forwarded SSH agent tunnel in the current session",
+  category = "Remote",
+  keywords = "ssh agent stop close disconnect forward 1password",
+  run = function(ctx)
+    if not ctx or not ctx.session_id then
+      return { closed = 0 }
+    end
+    local listed, err = rex.session.list_blocks{}
+    if err ~= nil or not listed then
+      error(err or "Failed to list session blocks", 0)
+    end
+
+    local closed = 0
+    for _, blk in ipairs(listed.blocks or {}) do
+      if blk.creator_name == TUNNEL then
+        local info = rex.block.call(TUNNEL, "info", { block_id = blk.block_id })
+        if info and info.ssh_agent then
+          local _, cerr = rex.call("block.close", {
+            session_id = ctx.session_id,
+            block_id = blk.block_id,
+          })
+          if cerr == nil then
+            closed = closed + 1
+          end
+        end
+      end
+    end
+    return { closed = closed }
+  end,
+}
+
+local function process_label_for_port(proc_by_pid, pid)
+  local proc = pid and proc_by_pid[pid] or nil
+  if not proc then
+    return nil
+  end
+  local raw = proc.script or proc.argv0 or proc.name
+  if type(raw) ~= "string" or raw == "" then
+    return nil
+  end
+  return raw:match("([^/]+)$") or raw
+end
+
+rex.action{
+  name = "open_port",
+  title = "Port: Forward & Open in Browser…",
+  description = "Pick a listening TCP port in the current session and open it in the browser",
+  category = "Remote",
+  keywords = "port forward browser preview localhost http dev server",
+  run = function(ctx)
+    local view, err = rex.session.view{}
+    if err ~= nil or not view then
+      error(err or "Failed to read session view", 0)
+    end
+
+    local items = {}
+    local by_id = {}
+    local seen = {}
+
+    for _, win in ipairs(view.windows or {}) do
+      for _, layer in ipairs(win.layers or {}) do
+        for _, blk in ipairs(layer.blocks or {}) do
+          if blk.creator_name == TERMINAL then
+            local res = rex.block.call(TERMINAL, "ports", { block_id = blk.block_id })
+            if res and type(res.ports) == "table" then
+              local proc_by_pid = {}
+              for _, p in ipairs(res.processes or {}) do
+                if p.pid then
+                  proc_by_pid[p.pid] = p
+                end
+              end
+              for _, entry in ipairs(res.ports) do
+                if entry.protocol == "tcp" and entry.port and not seen[entry.port] then
+                  seen[entry.port] = true
+                  local proc_name = process_label_for_port(proc_by_pid, entry.pid)
+                  local id = tostring(entry.port)
+                  local title = ":" .. id .. (proc_name and (" — " .. proc_name) or "")
+                  local pane_name = (blk.label and blk.label ~= "") and blk.label or "terminal"
+                  local addr = (entry.address or "127.0.0.1") .. ":" .. id
+                  by_id[id] = { port = entry.port, address = entry.address, block_id = blk.block_id }
+                  items[#items + 1] = {
+                    id = id,
+                    title = title,
+                    subtitle = addr .. " · " .. pane_name,
+                    icon = "globe",
+                  }
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+
+    if #items == 0 then
+      error("No listening TCP ports found in this session", 0)
+    end
+
+    local choice = rex.ui.pick{
+      title = "Open listening port",
+      placeholder = "Choose a port to open in browser…",
+      items = items,
+    }
+    if choice == nil then
+      return
+    end
+
+    local target = by_id[choice]
+    local server_ref = server_ref_from_ctx(ctx)
+    local argv
+    if server_ref then
+      argv = { find_rex_bin(), "-S", server_ref }
+      if ctx and ctx.session_id then
+        argv[#argv + 1] = "-s"
+        argv[#argv + 1] = ctx.session_id
+      end
+      local fwd_target = tostring(target.port)
+      if target.address and target.address ~= "" and target.address ~= "0.0.0.0" and target.address ~= "::" and target.address ~= "127.0.0.1" and target.address ~= "::1" then
+        if target.address:find(":", 1, true) then
+          fwd_target = "[" .. target.address .. "]:" .. tostring(target.port)
+        else
+          fwd_target = target.address .. ":" .. tostring(target.port)
+        end
+      end
+      argv[#argv + 1] = "forward"
+      argv[#argv + 1] = "open"
+      argv[#argv + 1] = fwd_target
+    else
+      local url = "http://127.0.0.1:" .. tostring(target.port)
+      local opener = file_exists("/usr/bin/open") and "/usr/bin/open" or "xdg-open"
+      argv = { opener, url }
+    end
+
+    local handle, serr = rex.exec.start(argv, {
+      detach = true,
+      stdout = false,
+      stderr = false,
+    })
+    if not handle then
+      error("Failed to open port: " .. tostring(serr), 0)
+    end
+    return { port = target.port, server = server_ref or "local", pid = handle.pid }
+  end,
+}
+
+rex.action{
+  name = "open_in_zed",
+  title = "Editor: Open Current Directory in Zed",
+  description = "Open the focused pane's directory in Zed (local path or ssh:// for remote sessions)",
+  category = "Workspace",
+  keywords = "zed editor open directory ide remote ssh",
+  run = function(ctx)
+    if not ctx or not ctx.block_id then
+      error("Focus a terminal pane first", 0)
+    end
+    local cwd = resolve_block_info(ctx.block_id)
+    if not cwd or cwd == "" then
+      error("Could not determine current working directory", 0)
+    end
+
+    local server_ref = server_ref_from_ctx(ctx)
+    local target = cwd
+    if server_ref then
+      local ssh_host = resolve_remote_ssh_target(server_ref)
+      if not ssh_host or ssh_host == "" then
+        error("Could not resolve SSH target for host: " .. tostring(server_ref), 0)
+      end
+      local norm_cwd = cwd:sub(1, 1) == "/" and cwd or ("/" .. cwd)
+      target = "ssh://" .. ssh_host .. norm_cwd
+    end
+
+    local handle, err = rex.exec.start({ find_zed_bin(), target }, {
+      detach = true,
+      stdout = false,
+      stderr = false,
+    })
+    if not handle then
+      error("Failed to launch Zed: " .. tostring(err), 0)
+    end
+    return { target = target, pid = handle.pid }
   end,
 }
