@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import datetime as dt
 import json
 import subprocess
@@ -169,11 +170,28 @@ def session_health_findings(
 
 def _module_source_constant(source: Path, name: str) -> str | None:
     try:
-        for line in source.read_text().splitlines():
-            if line.startswith(f'{name}="') and line.rstrip().endswith('"'):
-                return line.rstrip()[len(name) + 2 : -1]
-    except OSError:
+        text = source.read_text()
+    except OSError, UnicodeError:
         return None
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        tree = None
+    if tree is not None:
+        for node in tree.body:
+            if (
+                isinstance(node, ast.Assign)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, (int, str))
+                and any(
+                    isinstance(target, ast.Name) and target.id == name
+                    for target in node.targets
+                )
+            ):
+                return str(node.value.value)
+    for line in text.splitlines():
+        if line.startswith(f'{name}="') and line.rstrip().endswith('"'):
+            return line.rstrip()[len(name) + 2 : -1]
     return None
 
 
@@ -215,6 +233,10 @@ def maxfiles_findings(
         loaded = bool(record["loaded"])
         soft_limit = str(record.get("soft_limit") or "")
         hard_limit = str(record.get("hard_limit") or "")
+        reported_satisfied = record.get("limits_satisfied")
+        limits_satisfied = (
+            reported_satisfied if isinstance(reported_satisfied, bool) else None
+        )
     except (
         OSError,
         subprocess.TimeoutExpired,
@@ -262,9 +284,21 @@ def maxfiles_findings(
     source = repo_root / "services/macos-maxfiles/macos-maxfiles"
     expected_soft = _module_source_constant(source, "SOFT_LIMIT")
     expected_hard = _module_source_constant(source, "HARD_LIMIT")
-    if agent_ready and expected_soft and expected_hard:
-        matches = _limit_satisfied(soft_limit, expected_soft) and _limit_satisfied(
-            hard_limit, expected_hard
+    if agent_ready and (
+        limits_satisfied is not None or (expected_soft and expected_hard)
+    ):
+        matches = (
+            limits_satisfied
+            if limits_satisfied is not None
+            else (
+                _limit_satisfied(soft_limit, expected_soft or "")
+                and _limit_satisfied(hard_limit, expected_hard or "")
+            )
+        )
+        target_label = (
+            f"the configured {expected_soft}/{expected_hard}"
+            if expected_soft and expected_hard
+            else "the configured limits"
         )
         findings.append(
             Finding(
@@ -273,12 +307,11 @@ def maxfiles_findings(
                 "maxfiles.limits_effective" if matches else "maxfiles.limits_drift",
                 (
                     f"effective maxfiles limits {soft_limit}/{hard_limit} satisfy "
-                    f"the configured {expected_soft}/{expected_hard}"
+                    f"{target_label}"
                     if matches
                     else (
                         f"effective maxfiles limits {soft_limit or 'unknown'}/"
-                        f"{hard_limit or 'unknown'} fall below the configured "
-                        f"{expected_soft}/{expected_hard}"
+                        f"{hard_limit or 'unknown'} fall below {target_label}"
                     )
                 ),
                 action=(

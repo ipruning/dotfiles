@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import json
 import shutil
 import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
 
+from .home_paths import same_file
 from .host_policy import HostPolicyError, mutation_allowed, require_mutation_allowed
 from .mise import (
     canonical_mise_executable,
@@ -18,6 +18,7 @@ from .mise import (
 )
 from .mise_sync import loaded_global_configs
 from .models import ExecutableFinder, Status
+from .render import emit_error, emit_json
 from .update import (
     UpdateReport,
     UpdateResult,
@@ -55,11 +56,7 @@ def _yazi_packages(
         return UpdateResult(step, Status.SKIPPED, reason="ya is not available on PATH")
     live = home / ".config/yazi/package.toml"
     reference = repo_root / "reference/.config/yazi/package.toml"
-    try:
-        linked = live.samefile(reference)
-    except OSError:
-        linked = False
-    if not linked:
+    if not same_file(live, reference):
         return UpdateResult(
             step,
             Status.SKIPPED,
@@ -112,7 +109,9 @@ def _mise_baseline(repo_root: Path, home: Path) -> UpdateResult:
                 "live global mise config, lock, and locks must link to this checkout; preview mise-sync"
             )
         configs = loaded_global_configs(home, executable)
-        if configs != (live,):
+        if len(configs) != 1 or not (
+            configs[0].name == live.name and same_file(configs[0].parent, live.parent)
+        ):
             raise ValueError(
                 "mise must load the shared config at its live path; preview mise-sync"
             )
@@ -146,9 +145,10 @@ def execute_upgrade_tools(repo_root: Path, home: Path) -> UpdateReport:
             results.append(planned)
             continue
         try:
+            env = mise_github_environment(home) if planned.step.tool == "mise" else None
             completed = run_with_progress(
                 planned.step,
-                env=mise_github_environment(home),
+                env=env,
                 progress_interval_seconds=30,
             )
             results.append(
@@ -168,9 +168,12 @@ def execute_upgrade_tools(repo_root: Path, home: Path) -> UpdateReport:
     return UpdateReport(True, tuple(results))
 
 
-def run_cli(argv: list[str] | None = None) -> tuple[int, UpdateReport | None]:
-    from .render import emit_error
-
+def run_cli(
+    argv: list[str] | None = None,
+    *,
+    home: Path | None = None,
+    repo_root: Path | None = None,
+) -> tuple[int, UpdateReport | None]:
     parser = argparse.ArgumentParser(
         description="Preview or advance the shared mise tool baseline and Yazi plugin revisions."
     )
@@ -186,14 +189,14 @@ def run_cli(argv: list[str] | None = None) -> tuple[int, UpdateReport | None]:
         help="emit the report as JSON on stdout",
     )
     args = parser.parse_args(argv)
-    home = Path.home()
-    root = Path(__file__).resolve().parents[1]
+    resolved_home = home or Path.home()
+    root = repo_root or Path(__file__).resolve().parents[1]
     try:
-        allowed = mutation_allowed(home)
+        allowed = mutation_allowed(resolved_home)
         report = (
-            execute_upgrade_tools(root, home)
+            execute_upgrade_tools(root, resolved_home)
             if args.apply
-            else plan_upgrade_tools(root, home)
+            else plan_upgrade_tools(root, resolved_home)
         )
     except HostPolicyError as error:
         emit_error(
@@ -215,10 +218,19 @@ def run_cli(argv: list[str] | None = None) -> tuple[int, UpdateReport | None]:
             "git diff -- reference/.config/mise reference/.config/yazi/package.toml",
         ]
         if args.apply
-        else (["mise run upgrade-tools -- --apply"] if allowed and report.ok else [])
+        and report.ok
+        and any(result.status is Status.SUCCEEDED for result in report.results)
+        else (
+            ["mise run upgrade-tools -- --apply"]
+            if not args.apply
+            and allowed
+            and report.ok
+            and any(result.status is Status.PLANNED for result in report.results)
+            else []
+        )
     )
     if args.as_json:
-        print(json.dumps(document, indent=2, sort_keys=True))
+        emit_json(document)
     else:
         for result in report.results:
             print(

@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import shlex
 import subprocess
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from .home_paths import atomic_write_bytes
 from .host_policy import HostPolicyError, mutation_allowed, require_mutation_allowed
 from .models import Status, status_summary
-from .render import emit_error
+from .render import emit_error, emit_json
 
 BASH_BLOCK_START = "# >>> dotfiles linux-lite >>>"
 BASH_BLOCK_END = "# <<< dotfiles linux-lite <<<"
@@ -102,24 +100,9 @@ def _git_include_present(gitconfig: Path) -> bool:
     return PRIVATE_GITCONFIG in completed.stdout.splitlines()
 
 
-def _write_file(path: Path, content: bytes, mode: int) -> None:
-    descriptor, tmp_name = tempfile.mkstemp(
-        dir=str(path.parent),
-        prefix=f".{path.name}.",
-    )
-    try:
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(content)
-        Path(tmp_name).chmod(mode)
-        Path(tmp_name).replace(path)
-    except OSError:
-        Path(tmp_name).unlink(missing_ok=True)
-        raise
-
-
 def _write_bashrc(bashrc: Path, content: str) -> None:
     mode = bashrc.stat().st_mode & 0o777 if bashrc.is_file() else 0o644
-    _write_file(bashrc, content.encode(), mode)
+    atomic_write_bytes(bashrc, content.encode(), mode=mode, prefix=f".{bashrc.name}.")
 
 
 def plan_setup(repo_root: Path, home: Path) -> SetupReport:
@@ -261,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
         "summary": summary,
     }
     if args.as_json:
-        print(json.dumps(document, indent=2, sort_keys=True))
+        emit_json(document)
         return 0
     for change in report.changes:
         print(f"{change.status.value.upper():9} {change.action}")

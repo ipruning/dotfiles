@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
+from .home_paths import expand_home
 from .lint import HostBoundPath, host_bound_paths
 from .models import Finding, Severity
 
@@ -14,10 +16,10 @@ def _expanded(raw: str, home: Path) -> Path:
     normalized = raw.replace("\\ ", " ")
     if normalized.startswith("/Applications/") and ".app/" in normalized:
         normalized = normalized[: normalized.index(".app/") + len(".app")]
-    for prefix in ("~/", "$HOME/", "${HOME}/"):
+    for prefix in ("$HOME/", "${HOME}/"):
         if normalized.startswith(prefix):
             return home / normalized[len(prefix) :]
-    return Path(normalized)
+    return expand_home(normalized, home)
 
 
 def _live_counterpart(repo_root: Path, home: Path, source: Path) -> Path | None:
@@ -25,6 +27,14 @@ def _live_counterpart(repo_root: Path, home: Path, source: Path) -> Path | None:
         relative = source.relative_to(repo_root / "reference")
     except ValueError:
         return None
+    if (
+        relative.parts
+        and relative.parts[0] == ".config"
+        and (raw_xdg := os.environ.get("XDG_CONFIG_HOME", "").strip())
+    ):
+        xdg = Path(raw_xdg).expanduser()
+        if xdg.is_relative_to(home) and ".." not in xdg.parts:
+            return xdg.joinpath(*relative.parts[1:])
     return home / relative
 
 
@@ -51,7 +61,11 @@ def _missing_reference_path(
 
 def host_path_findings(repo_root: Path, home: Path, system_name: str) -> list[Finding]:
     """Report live configurations and repository paths that miss on this host."""
-    bound_paths, unreadable_toml = host_bound_paths(repo_root)
+    expected_root = (home / "dotfiles").resolve()
+    at_expected_root = repo_root.resolve() == expected_root
+    bound_paths, unreadable_toml = host_bound_paths(
+        repo_root, reference_only=at_expected_root
+    )
     findings = [
         finding
         for bound in bound_paths
@@ -71,8 +85,7 @@ def host_path_findings(repo_root: Path, home: Path, system_name: str) -> list[Fi
                     "Inspect the reference TOML and run mise run check again.",
                 )
             )
-    expected_root = (home / "dotfiles").resolve()
-    if repo_root.resolve() != expected_root and any(
+    if not at_expected_root and any(
         bound.kind == "dotfiles_root" for bound in bound_paths
     ):
         findings.append(

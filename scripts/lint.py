@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import subprocess
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
-from itertools import starmap
 from pathlib import Path
 
 from .mappings import (
@@ -19,8 +17,9 @@ from .mappings import (
     read_mapping_config,
     selected_applications,
 )
+from .mise import parse_tool_declaration
 from .models import Finding, LintReport, Severity
-from .render import finding_document, render_findings
+from .render import emit_json, finding_document, render_findings
 
 PATH_RE = re.compile(
     r"(?P<path>"
@@ -90,7 +89,8 @@ def _located_finding(
 
 def _is_binary(file_path: Path) -> bool:
     try:
-        return b"\0" in file_path.read_bytes()[:4096]
+        with file_path.open("rb") as stream:
+            return b"\0" in stream.read(4096)
     except OSError:
         return True
 
@@ -238,13 +238,19 @@ def _iter_paths(
                 yield relative, file_path, line_number, raw
 
 
-def _path_findings(repo_root: Path, text_files: list[Path]) -> list[Finding]:
-    return list(starmap(_classify_path, _iter_paths(repo_root, text_files)))
-
-
-def host_bound_paths(repo_root: Path) -> tuple[list[HostBoundPath], list[Path]]:
+def host_bound_paths(
+    repo_root: Path, *, reference_only: bool = False
+) -> tuple[list[HostBoundPath], list[Path]]:
     """Return host-bound paths and TOML files that could not be parsed."""
-    candidates, _finding = _tracked_paths(repo_root, include_untracked=True)
+    if reference_only:
+        reference_dir = repo_root / "reference"
+        candidates = (
+            [path for path in reference_dir.rglob("*") if path.is_file()]
+            if reference_dir.is_dir()
+            else []
+        )
+    else:
+        candidates, _finding = _tracked_paths(repo_root, include_untracked=True)
     unreadable_toml: list[Path] = []
     paths = [
         HostBoundPath(kind, file_path, line, raw)
@@ -258,18 +264,23 @@ def host_bound_paths(repo_root: Path) -> tuple[list[HostBoundPath], list[Path]]:
     return paths, unreadable_toml
 
 
-def _structured_data_parser_findings(
-    repo_root: Path, text_files: list[Path]
-) -> list[Finding]:
-    findings: list[Finding] = []
+def _text_content_findings(repo_root: Path, text_files: list[Path]) -> list[Finding]:
+    """Scan each text file once for both path classifications and text-based parsers."""
+    path_findings: list[Finding] = []
+    parser_findings: list[Finding] = []
     for file_path in text_files:
+        relative = file_path.relative_to(repo_root).as_posix()
         try:
             lines = file_path.read_text(errors="replace").splitlines()
         except OSError:
             continue
         for line_number, line in enumerate(lines, start=1):
+            for raw in _path_tokens(line):
+                path_findings.append(
+                    _classify_path(relative, file_path, line_number, raw)
+                )
             if any(pattern.search(line) for pattern in STRUCTURED_DATA_TEXT_PARSER_RES):
-                findings.append(
+                parser_findings.append(
                     _located_finding(
                         Severity.ERROR,
                         "repository.structured_data_text_parser",
@@ -278,8 +289,8 @@ def _structured_data_parser_findings(
                         line=line_number,
                     ),
                 )
-    if not findings:
-        findings.append(
+    if not parser_findings:
+        parser_findings.append(
             _located_finding(
                 Severity.OK,
                 "repository.structured_data_parsers",
@@ -287,7 +298,8 @@ def _structured_data_parser_findings(
                 repo_root,
             ),
         )
-    return findings
+    path_findings.extend(parser_findings)
+    return path_findings
 
 
 def _mackup_findings(repo_root: Path, tracked_paths: set[Path]) -> list[Finding]:
@@ -310,13 +322,15 @@ def _mackup_findings(repo_root: Path, tracked_paths: set[Path]) -> list[Finding]
             )
         ]
 
+    tracked_and_ancestors: set[Path] = set()
+    for tracked in tracked_paths:
+        tracked_and_ancestors.add(tracked)
+        tracked_and_ancestors.update(tracked.parents)
+
     def reference_exists(candidate: Path) -> bool:
         if not tracked_paths:
             return candidate.exists()
-        return any(
-            tracked == candidate or candidate in tracked.parents
-            for tracked in tracked_paths
-        )
+        return candidate in tracked_and_ancestors
 
     findings: list[Finding] = []
     applications_dir = repo_root / "mackup/applications"
@@ -486,8 +500,8 @@ def _mise_alias_findings(repo_root: Path) -> list[Finding]:
     if not config_path.is_file():
         return []
     try:
-        config = tomllib.loads(config_path.read_text())
-    except (OSError, tomllib.TOMLDecodeError) as error:
+        tools, aliases = parse_tool_declaration(config_path, required=True)
+    except ValueError as error:
         return [
             _located_finding(
                 Severity.ERROR,
@@ -496,45 +510,6 @@ def _mise_alias_findings(repo_root: Path) -> list[Finding]:
                 config_path,
             ),
         ]
-
-    tools = config.get("tools", {})
-    if not isinstance(tools, dict):
-        return [
-            _located_finding(
-                Severity.ERROR,
-                "mise.config_invalid",
-                "shared mise [tools] section must be a table",
-                config_path,
-            ),
-        ]
-
-    aliases: dict[str, str] = {}
-    for section in ("alias", "tool_alias"):
-        section_aliases = config.get(section, {})
-        if not isinstance(section_aliases, dict):
-            return [
-                _located_finding(
-                    Severity.ERROR,
-                    "mise.config_invalid",
-                    f"shared mise [{section}] section must be a table",
-                    config_path,
-                ),
-            ]
-        for alias, value in section_aliases.items():
-            aliases.pop(alias, None)
-            backend = value.get("backend") if isinstance(value, dict) else value
-            if backend is None:
-                continue
-            if not isinstance(backend, str):
-                return [
-                    _located_finding(
-                        Severity.ERROR,
-                        "mise.config_invalid",
-                        f"shared mise [{section}] backends must be strings",
-                        config_path,
-                    ),
-                ]
-            aliases[alias] = backend
 
     findings = [
         _located_finding(
@@ -576,8 +551,7 @@ def inspect_repository(repo_root: Path) -> LintReport:
     tracked_paths, tracked_finding = _tracked_paths(repo_root)
     candidates, candidate_finding = _tracked_paths(repo_root, include_untracked=True)
     text_files = _iter_text_files(repo_root, candidates)
-    findings = _path_findings(repo_root, text_files)
-    findings.extend(_structured_data_parser_findings(repo_root, text_files))
+    findings = _text_content_findings(repo_root, text_files)
     if finding := tracked_finding or candidate_finding:
         findings.append(finding)
     findings.extend(_mackup_findings(repo_root, set(tracked_paths)))
@@ -609,13 +583,7 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = Path(__file__).resolve().parents[1]
     report = inspect_repository(repo_root)
     if args.as_json:
-        print(
-            json.dumps(
-                finding_document(report, operation="lint", strict=args.strict),
-                indent=2,
-                sort_keys=True,
-            ),
-        )
+        emit_json(finding_document(report, operation="lint", strict=args.strict))
     else:
         render_findings(report, include_ok=args.include_ok)
     return 0 if report.is_ok(strict=args.strict) else 1

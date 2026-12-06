@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -19,7 +20,7 @@ _BAKED_MISE_PATH = re.compile(
 )
 _STARSHIP_BINARY = re.compile(r"(/[^\s'\"()]+/starship)'? (?:prompt|time)\b")
 _STARSHIP_CONTINUATION = re.compile(
-    r'^PROMPT2="\$\(\'?(/[^\s\'"()]+/starship)\'? prompt --continuation\)"$',
+    r'^(?P<var>PROMPT2|PS2)="\$\(\'?(?P<bin>/[^\s\'"()]+/starship)\'? prompt --continuation\)"$',
     re.MULTILINE,
 )
 
@@ -41,7 +42,7 @@ def _zsh_literal(value: str) -> str:
 
 def bake_starship_continuation(spec: GenerateSpec, output: str, home: Path) -> str:
     """Replace the per-start `starship prompt --continuation` with its output."""
-    if spec.name != "function.starship" or not (
+    if spec.name not in {"function.starship", "function.starship-bash"} or not (
         match := _STARSHIP_CONTINUATION.search(output)
     ):
         return output
@@ -52,7 +53,7 @@ def bake_starship_continuation(spec: GenerateSpec, output: str, home: Path) -> s
         environment["TERM"] = "xterm-256color"
     continuation_spec = replace(
         spec,
-        command=(match[1], "prompt", "--continuation"),
+        command=(match.group("bin"), "prompt", "--continuation"),
         environment=tuple(environment.items()),
     )
     completed = run_command(continuation_spec, home, capture_output=True)
@@ -60,7 +61,7 @@ def bake_starship_continuation(spec: GenerateSpec, output: str, home: Path) -> s
         raise RuntimeError(command_failure_reason(completed))
     return (
         output[: match.start()]
-        + f"PROMPT2={_zsh_literal(completed.stdout)}"
+        + f"{match.group('var')}={_zsh_literal(completed.stdout)}"
         + output[match.end() :]
     )
 
@@ -92,9 +93,22 @@ _dotfiles_atuin() {
             .replace("atuin history ", "_dotfiles_atuin history ")
             .replace("atuin search --cmd-only ", "_dotfiles_atuin search --cmd-only ")
             .replace("atuin __internal ", "_dotfiles_atuin __internal ")
-            .replace("atuin ai ", "_dotfiles_atuin ai ")
+            .replace("atuin threads ", "_dotfiles_atuin threads ")
+            .replace("$(atuin uuid)", "$(_dotfiles_atuin uuid)")
             .replace("PATH='$PATH' ATUIN_SESSION=", "PATH=${(qq)PATH} ATUIN_SESSION=")
         )
+    if spec.name == "function.zoxide" and "\\command zoxide " in output:
+        return """\
+_dotfiles_zoxide() {
+  local data_dir=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
+  local bin="$data_dir/installs/zoxide/global/zoxide"
+  if [[ ${DOTFILES_ZOXIDE_USE_SHIM:-0} != 1 && $bin == /* && -x $bin ]]; then
+    "$bin" "$@"
+    return
+  fi
+  \\command zoxide "$@"
+}
+""" + output.replace("\\command zoxide ", "_dotfiles_zoxide ")
     if spec.tool == "starship" and (binary := _STARSHIP_BINARY.search(output)):
         # The prompt calls this versioned path directly to avoid a mise shim
         # on every prompt; fail the source when an upgrade has removed it so
@@ -155,7 +169,12 @@ def inspect_plugin(spec: GenerateSpec, home: Path) -> bool:
 
 def atomic_install(target: Path, writer: AtomicWriter) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=target.parent,
+        prefix=f".{target.name}.tmp-",
+    )
+    os.close(descriptor)
+    temporary = Path(temporary_name)
     try:
         writer(temporary)
         temporary.replace(target)

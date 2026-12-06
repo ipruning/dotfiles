@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
+from collections.abc import Mapping
+from pathlib import Path
 
+from .mise import canonical_mise_environment
 from .models import NOT_APPLICABLE, FindingReport, Severity
 
 
@@ -52,6 +57,38 @@ def error_document(
     return document
 
 
+def emit_json(document: Mapping[str, object]) -> None:
+    """Emit one canonical JSON document on stdout."""
+    print(json.dumps(document, indent=2, sort_keys=True))
+
+
+def combined_output(completed: subprocess.CompletedProcess[str]) -> str | None:
+    """Join non-empty stdout and stderr into one diagnostic string."""
+    return (
+        "\n".join(
+            part.strip()
+            for part in (completed.stdout, completed.stderr)
+            if part.strip()
+        )
+        or None
+    )
+
+
+def step_environment(
+    home: Path,
+    *,
+    owner: str,
+    extra: tuple[tuple[str, str], ...] = (),
+) -> dict[str, str]:
+    """Build a step environment bound to home and canonical mise when owned by mise."""
+    environment = (
+        canonical_mise_environment(home) if owner == "mise" else os.environ.copy()
+    )
+    environment.update(extra)
+    environment["HOME"] = str(home)
+    return environment
+
+
 def emit_error(
     operation: str,
     message: str,
@@ -64,13 +101,7 @@ def emit_error(
     error_code = code or f"{operation}.failed"
     print(f"ERROR {error_code} {message}", file=sys.stderr)
     if as_json:
-        print(
-            json.dumps(
-                error_document(operation, error_code, message, apply=apply),
-                indent=2,
-                sort_keys=True,
-            ),
-        )
+        emit_json(error_document(operation, error_code, message, apply=apply))
 
 
 def finding_counts(report: FindingReport) -> dict[str, int]:

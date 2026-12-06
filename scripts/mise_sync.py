@@ -7,21 +7,22 @@ import json
 import subprocess
 import sys
 import time
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
 
+from .home_paths import same_file
 from .host_policy import HostPolicyError, mutation_allowed, require_mutation_allowed
 from .mappings import MappingError
 from .mise import (
     canonical_mise_environment,
     canonical_mise_executable,
     canonical_mise_path,
+    mise_github_environment,
+    parse_tool_declaration,
 )
 from .models import Status, status_summary
 from .process import run_process_group
-from .render import emit_error
+from .render import emit_error, emit_json
 from .restore import (
     RestoreReport,
     apply_restore,
@@ -77,42 +78,7 @@ def tool_declaration(
     required: bool,
     document: dict[str, object] | None = None,
 ) -> tuple[frozenset[str], dict[str, str]]:
-    if document is None:
-        try:
-            with config_path.open("rb") as config_file:
-                document = cast(dict[str, object], tomllib.load(config_file))
-        except FileNotFoundError:
-            if required:
-                raise ValueError(f"{config_path} is missing") from None
-            return frozenset[str](), {}
-        except (OSError, tomllib.TOMLDecodeError) as error:
-            raise ValueError(
-                f"{config_path} cannot be read as TOML: {error}"
-            ) from error
-    tools = document.get("tools", {})
-    if not isinstance(tools, dict):
-        raise ValueError(f"{config_path} [tools] must be a table")
-    backend_aliases: dict[str, str] = {}
-    for section in ("alias", "tool_alias"):
-        aliases = document.get(section, {})
-        if not isinstance(aliases, dict):
-            raise ValueError(f"{config_path} [{section}] must be a table")
-        for alias, value in aliases.items():
-            if not isinstance(alias, str):
-                raise ValueError(f"{config_path} [{section}] keys must be strings")
-            backend_aliases.pop(alias, None)
-            backend = value.get("backend") if isinstance(value, dict) else value
-            if backend is None:
-                continue
-            if not isinstance(backend, str):
-                raise ValueError(f"{config_path} [{section}] backends must be strings")
-            backend_aliases[alias] = backend
-    tool_names: set[str] = set()
-    for tool in tools:
-        if not isinstance(tool, str):
-            raise ValueError(f"{config_path} [tools] keys must be strings")
-        tool_names.add(tool)
-    return frozenset(tool_names), backend_aliases
+    return parse_tool_declaration(config_path, required=required, document=document)
 
 
 def loaded_global_configs(home: Path, executable: str) -> tuple[Path, ...]:
@@ -162,12 +128,7 @@ def loaded_global_configs(home: Path, executable: str) -> tuple[Path, ...]:
 
 
 def same_config_file(left: Path, right: Path) -> bool:
-    if left == right:
-        return True
-    try:
-        return left.samefile(right)
-    except OSError:
-        return False
+    return same_file(left, right)
 
 
 def _mise_tool_safety(
@@ -397,7 +358,11 @@ def execute_mise_sync(
             )
             continue
         started_at = time.monotonic()
-        environment = canonical_mise_environment(home)
+        environment = (
+            mise_github_environment(home)
+            if planned.step.name in {"mise.runtimes", "mise.baseline-tools"}
+            else canonical_mise_environment(home)
+        )
         environment.update(planned.step.environment)
         try:
             completed = run_process_group(
@@ -678,13 +643,7 @@ def main(argv: list[str] | None = None) -> int:
         emit_error("mise-sync", str(error), as_json=args.as_json, apply=args.apply)
         return 1
     if args.as_json:
-        print(
-            json.dumps(
-                _document(report, apply_allowed=apply_allowed),
-                indent=2,
-                sort_keys=True,
-            ),
-        )
+        emit_json(_document(report, apply_allowed=apply_allowed))
         if report.configuration_error:
             print(
                 f"[mise.safety] FAIL {report.configuration_error}",

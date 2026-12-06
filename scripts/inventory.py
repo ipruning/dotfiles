@@ -3,24 +3,22 @@
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import re
 import shlex
 import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .home_paths import atomic_write_bytes
 from .host_policy import HostPolicyError, mutation_allowed, require_mutation_allowed
 from .models import ExecutableFinder, Status, status_summary
 from .process import run_process_group
-from .render import emit_error
+from .render import emit_error, emit_json
 
 StepCallback = Callable[["InventorySpec"], None]
 HOST_NAME_RE = re.compile(r"[^A-Za-z0-9._-]")
@@ -243,21 +241,12 @@ def execute_inventory(
             if planned.target.exists() and planned.target.read_text() == content:
                 status = Status.UNCHANGED
             else:
-                planned.target.parent.mkdir(parents=True, exist_ok=True)
-                descriptor, temporary_name = tempfile.mkstemp(
-                    dir=planned.target.parent,
-                    prefix=f".{planned.target.name}.tmp-",
+                atomic_write_bytes(
+                    planned.target,
+                    content.encode(),
+                    mode=0o644,
+                    fsync=True,
                 )
-                temporary = Path(temporary_name)
-                try:
-                    os.fchmod(descriptor, 0o644)
-                    with os.fdopen(descriptor, "w") as snapshot:
-                        snapshot.write(content)
-                        snapshot.flush()
-                        os.fsync(snapshot.fileno())
-                    temporary.replace(planned.target)
-                finally:
-                    temporary.unlink(missing_ok=True)
                 status = Status.SUCCEEDED
             results.append(
                 InventoryResult(
@@ -486,16 +475,12 @@ def main(argv: list[str] | None = None) -> int:
             on_start=None if args.as_json else _announce_step,
         )
     if args.as_json:
-        print(
-            json.dumps(
-                _document(
-                    report,
-                    args.repo_root,
-                    apply_allowed=apply_allowed,
-                ),
-                indent=2,
-                sort_keys=True,
-            ),
+        emit_json(
+            _document(
+                report,
+                args.repo_root,
+                apply_allowed=apply_allowed,
+            )
         )
     else:
         _render(report, args.repo_root, apply_allowed=apply_allowed)

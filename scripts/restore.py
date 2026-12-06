@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import shlex
 import sys
 from dataclasses import dataclass
@@ -15,7 +14,7 @@ from .home_paths import path_exists, relative_path, validate_live_parent
 from .host_policy import HostPolicyError, mutation_allowed, require_mutation_allowed
 from .mappings import MappingError
 from .models import Drift, DriftKind, Status, status_summary
-from .render import emit_error
+from .render import emit_error, emit_json
 
 
 class RestoreError(RuntimeError):
@@ -284,13 +283,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply:
         report = apply_restore(repo_root, home, report)
     if args.as_json:
-        print(
-            json.dumps(
-                _document(report, apply_allowed=apply_allowed),
-                indent=2,
-                sort_keys=True,
-            ),
-        )
+        emit_json(_document(report, apply_allowed=apply_allowed))
         for result in report.results:
             if result.status is Status.FAILED:
                 print(

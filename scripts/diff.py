@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import signal
 import stat
@@ -23,7 +22,7 @@ from .mappings import (
 )
 from .models import Drift, DriftKind, DriftReport, FileKind
 from .profiles import HostProfile, profile_applications, resolve_profile
-from .render import emit_error
+from .render import emit_error, emit_json
 
 DRIFT_TIMEOUT_SECONDS = 180
 
@@ -144,6 +143,7 @@ def inspect_drift(
     if not names:
         raise MappingError(f"No applications selected in {mapping_root / 'mackup.cfg'}")
     changes = []
+    xdg: Path | None = None
     for name in sorted(names):
         if not application and profile_apps is not None and name not in profile_apps:
             continue
@@ -153,9 +153,10 @@ def inspect_drift(
         mapping = read_application_mapping(path)
         pairs = {(references / path, home / path) for path in mapping.home_paths}
         if mapping.xdg_paths:
-            xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
-            if not xdg.is_relative_to(home) or ".." in xdg.parts:
-                raise MappingError(f"XDG_CONFIG_HOME must be within {home}: {xdg}")
+            if xdg is None:
+                xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+                if not xdg.is_relative_to(home) or ".." in xdg.parts:
+                    raise MappingError(f"XDG_CONFIG_HOME must be within {home}: {xdg}")
             pairs.update(
                 (references / ".config" / path, xdg / path)
                 for path in mapping.xdg_paths
@@ -234,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
         emit_error("diff", str(error), as_json=args.as_json)
         return 1
     if args.as_json:
-        print(json.dumps(_as_json(report), indent=2, sort_keys=True))
+        emit_json(_as_json(report))
     else:
         print(f"Profile: {report.profile.value}")
         for change in report.changes:

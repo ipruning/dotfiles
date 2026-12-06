@@ -5,9 +5,9 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from itertools import starmap
 from pathlib import Path
 
+from .home_paths import same_file
 from .host_policy import configured_mise_path
 from .mise import (
     canonical_mise_environment,
@@ -16,17 +16,12 @@ from .mise import (
 )
 from .models import ExecutableFinder, Finding, Severity
 
-MISE_COMMON_LOCATIONS = tuple(
-    starmap(
-        Path("/").joinpath,
-        (
-            ("opt", "homebrew", "bin", "mise"),
-            ("usr", "local", "bin", "mise"),
-            ("home", "linuxbrew", ".linuxbrew", "bin", "mise"),
-            ("usr", "bin", "mise"),
-            ("snap", "bin", "mise"),
-        ),
-    )
+MISE_COMMON_LOCATIONS = (
+    Path("/opt/homebrew/bin/mise"),
+    Path("/usr/local/bin/mise"),
+    Path("/home") / "linuxbrew/.linuxbrew/bin/mise",
+    Path("/usr/bin/mise"),
+    Path("/snap/bin/mise"),
 )
 MISE_BINDING_PATTERN = re.compile(r"(?<![\w])(/[^\s\"'()]+/mise)(?=[\s\"'();]|$)")
 SYSTEMD_SERVICE_EXEC_DIRECTIVES = {
@@ -43,13 +38,6 @@ SYSTEMD_SERVICE_EXEC_DIRECTIVES = {
 def _executable_file(file_path: Path) -> bool:
     try:
         return file_path.is_file() and os.access(file_path, os.X_OK)
-    except OSError:
-        return False
-
-
-def _same_file(left: Path, right: Path) -> bool:
-    try:
-        return left.samefile(right)
     except OSError:
         return False
 
@@ -119,7 +107,7 @@ def mise_installation_findings(
     ):
         if candidate == canonical or not _executable_file(candidate):
             continue
-        if canonical_ready and _same_file(candidate, canonical):
+        if canonical_ready and same_file(candidate, canonical):
             continue
         try:
             identity = str(candidate.resolve(strict=True))
@@ -171,7 +159,7 @@ def mise_shim_finding(
             )
             if target.name != "mise":
                 continue
-            if canonical_ready and _same_file(target, canonical):
+            if canonical_ready and same_file(target, canonical):
                 canonical_count += 1
             else:
                 stale.append((shim, target))
@@ -287,7 +275,7 @@ def mise_systemd_shim_findings(
         for unit_file in unit_files:
             try:
                 lines = unit_file.read_text().splitlines()
-            except OSError:
+            except OSError, UnicodeError:
                 unreadable_paths.append(unit_file)
                 continue
             for line in lines:
@@ -348,7 +336,7 @@ def mise_runtime_binding_finding(
         return None
     try:
         content = generated_function.read_text()
-    except OSError as error:
+    except (OSError, UnicodeError) as error:
         return Finding(
             "generated.function.mise_binding",
             Severity.WARN,

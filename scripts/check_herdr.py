@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import platform
 import tomllib
-from itertools import starmap
 from pathlib import Path
 
 from .models import Finding, Severity
@@ -14,11 +13,9 @@ from .models import Finding, Severity
 def inspect_herdr(
     home: Path,
     *,
-    system_paths: tuple[Path, ...] = tuple(
-        starmap(
-            Path("/").joinpath,
-            (("opt", "homebrew", "bin", "herdr"), ("usr", "local", "bin", "herdr")),
-        )
+    system_paths: tuple[Path, ...] = (
+        Path("/opt/homebrew/bin/herdr"),
+        Path("/usr/local/bin/herdr"),
     ),
 ) -> list[Finding]:
     """Read known candidates and verify the locked active mise artifact."""

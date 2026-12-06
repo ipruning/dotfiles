@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import shlex
 import shutil
 import subprocess
@@ -13,11 +12,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .diff import inspect_drift
-from .home_paths import path_exists, relative_path, validate_live_parent
+from .home_paths import (
+    path_exists,
+    relative_path,
+    validate_confined_parent,
+    validate_live_parent,
+)
 from .host_policy import HostPolicyError, mutation_allowed, require_mutation_allowed
 from .mappings import MappingError
-from .models import Drift, DriftKind, Status
-from .render import emit_error
+from .models import Drift, DriftKind, Status, status_summary
+from .render import emit_error, emit_json
 
 
 class AdoptError(RuntimeError):
@@ -117,7 +121,7 @@ def _dirty_reference_paths(repo_root: Path, plan: AdoptReport) -> list[str]:
             "-C",
             str(repo_root),
             "status",
-            "--porcelain",
+            "--porcelain=v1",
             "--ignored",
             "--untracked-files=all",
             "-z",
@@ -142,22 +146,17 @@ def _dirty_reference_paths(repo_root: Path, plan: AdoptReport) -> list[str]:
             skip_next = False
             dirty.append(entry)
             continue
+        if len(entry) < 3:
+            continue
         dirty.append(entry[3:])
-        skip_next = entry[0] in "RC"
+        skip_next = entry[0] in "RC" or entry[1] in "RC"
     return dirty
 
 
 def _validate_reference_parent(reference_path: Path, reference_root: Path) -> None:
     """Confine the nearest existing ancestor before mkdir can follow symlinks."""
-    existing = reference_path.parent
-    while not path_exists(existing):
-        if existing == existing.parent:
-            raise AdoptError(
-                f"reference parent has no existing ancestor: {reference_path}"
-            )
-        existing = existing.parent
-    relative_path(
-        existing.resolve(), reference_root.resolve(), "reference parent", AdoptError
+    validate_confined_parent(
+        reference_path, reference_root, "reference parent", AdoptError
     )
 
 
@@ -317,11 +316,7 @@ def _document(
     *,
     apply_allowed: bool = True,
 ) -> dict[str, object]:
-    summary = {
-        status.value: sum(result.status is status for result in report.results)
-        for status in Status
-        if any(result.status is status for result in report.results)
-    }
+    summary = status_summary(result.status for result in report.results)
     return {
         "schema_version": 1,
         "operation": "adopt",
@@ -353,11 +348,7 @@ def render_adopt(report: AdoptReport, *, apply_allowed: bool = True) -> None:
             print(f"        action: {result.action}")
         if result.reason:
             print(f"        reason: {result.reason}", file=sys.stderr)
-    summary = {
-        status.value: count
-        for status in Status
-        if (count := sum(result.status is status for result in report.results))
-    }
+    summary = status_summary(result.status for result in report.results)
     rendered = ", ".join(f"{count} {status}" for status, count in summary.items())
     print(f"Summary: {rendered or 'no changes'}")
     if not report.apply and summary.get(Status.PLANNED.value):
@@ -415,13 +406,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply:
         report = apply_adopt(repo_root, home, report)
     if args.as_json:
-        print(
-            json.dumps(
-                _document(report, apply_allowed=apply_allowed),
-                indent=2,
-                sort_keys=True,
-            ),
-        )
+        emit_json(_document(report, apply_allowed=apply_allowed))
         for result in report.results:
             if result.status is Status.FAILED:
                 print(

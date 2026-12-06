@@ -29,9 +29,9 @@ from .mise import (
 )
 from .models import ExecutableFinder, Status, status_summary
 from .process import run_process_group
-from .render import emit_error
+from .render import emit_error, emit_json
 from .update_models import UpdateReport, UpdateResult, UpdateStep
-from .update_native import native_updaters, resolve_native_step
+from .update_native import NativeUpdater, native_updaters, resolve_native_step
 
 StepCallback = Callable[["UpdateStep"], None]
 NEXT_COMMANDS = ("mise run check",)
@@ -43,7 +43,6 @@ PREVIEW_NOTE = (
     "planned means the updater command is available; each updater determines "
     "whether an update exists during apply."
 )
-MISE_REF_PREFIXES = ("branch:", "ref:", "rev:", "tag:")
 PROGRESS_INTERVAL_SECONDS = 30
 
 
@@ -170,24 +169,30 @@ def inspect_shared_mise_tools(
         )
     with reference.open("rb") as stream:
         reference_document = tomllib.load(stream)
-    with live.open("rb") as stream:
-        live_document = tomllib.load(stream)
-    if any(
-        reference_document.get(section) != live_document.get(section)
-        for section in ("tools", "tool_alias", "alias")
-    ):
-        raise RuntimeError(
-            "live mise versions or options differ from reference; preview mise-sync"
-        )
+    if not same_config_file(live, reference):
+        with live.open("rb") as stream:
+            live_document = tomllib.load(stream)
+        if any(
+            reference_document.get(section) != live_document.get(section)
+            for section in ("tools", "tool_alias", "alias")
+        ):
+            raise RuntimeError(
+                "live mise versions or options differ from reference; preview mise-sync"
+            )
     shared, aliases = tool_declaration(
         reference, required=True, document=reference_document
     )
-    with reference.with_name("mise.lock").open("rb") as stream:
-        reference_lock = tomllib.load(stream)
-    with live.with_name("mise.lock").open("rb") as stream:
-        live_lock = tomllib.load(stream)
-    if reference_lock != live_lock:
-        raise RuntimeError("live mise lock differs from reference; preview mise-sync")
+    reference_lock_path = reference.with_name("mise.lock")
+    live_lock_path = live.with_name("mise.lock")
+    if not same_config_file(live_lock_path, reference_lock_path):
+        with reference_lock_path.open("rb") as stream:
+            reference_lock = tomllib.load(stream)
+        with live_lock_path.open("rb") as stream:
+            live_lock = tomllib.load(stream)
+        if reference_lock != live_lock:
+            raise RuntimeError(
+                "live mise lock differs from reference; preview mise-sync"
+            )
     return tuple(
         sorted(
             name
@@ -197,9 +202,13 @@ def inspect_shared_mise_tools(
     )
 
 
-def _update_steps(home: Path) -> tuple[UpdateStep, ...]:
+def _update_steps(
+    home: Path,
+    native: tuple[NativeUpdater, ...] | None = None,
+) -> tuple[UpdateStep, ...]:
     mise_executable = str(canonical_mise_path(home))
     mise_path = (canonical_mise_path(home).parent,)
+    updaters = native_updaters(home) if native is None else native
     return (
         UpdateStep("brew.metadata", "brew", ("brew", "update"), 900),
         # Package-mutating steps get transaction-scale timeouts: killing brew or
@@ -249,7 +258,7 @@ def _update_steps(home: Path) -> tuple[UpdateStep, ...]:
         UpdateStep("bun.global", "bun", ("bun", "update", "-g"), 300),
         UpdateStep("tldr.pages", "tldr", ("tldr", "--update"), 300),
         UpdateStep("yazi.packages", "ya", ("ya", "pkg", "install", "--discard"), 300),
-        *(updater.step for updater in native_updaters(home)),
+        *(updater.step for updater in updaters),
     )
 
 
@@ -273,10 +282,9 @@ def plan_updates(
     """Return the exact available update plan without running commands."""
     results = []
     mise_executable = canonical_mise_executable(home)
-    native_roots = {
-        updater.step.name: updater.roots for updater in native_updaters(home)
-    }
-    for declared in _update_steps(home):
+    updaters = native_updaters(home)
+    native_roots = {updater.step.name: updater.roots for updater in updaters}
+    for declared in _update_steps(home, updaters):
         if only_steps is not None and declared.name not in only_steps:
             continue
         if declared.name in skip_steps:
@@ -313,11 +321,7 @@ def plan_updates(
                     )
                 )
                 continue
-        available = (
-            mise_executable is not None
-            if step.tool == "mise"
-            else executable_finder(step.tool) is not None
-        )
+        available = resolved is not None
         if (
             available
             and step.name == "bun.global"
@@ -674,6 +678,8 @@ def run_cli(
     *,
     only_steps: frozenset[str] | None = None,
     skip_steps: frozenset[str] = frozenset(),
+    home: Path | None = None,
+    repo_root: Path | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(
         description="Update installed tools with explicit preview and apply modes.",
@@ -690,19 +696,26 @@ def run_cli(
         help="emit the report as JSON on stdout",
     )
     args = parser.parse_args(argv)
-    home = Path.home()
+    resolved_home = home or Path.home()
+    resolved_root = repo_root or Path(__file__).resolve().parents[1]
     try:
-        apply_allowed = mutation_allowed(home)
+        apply_allowed = mutation_allowed(resolved_home)
         report = (
             execute_updates(
-                home,
+                resolved_home,
                 capture_output=args.as_json,
                 on_start=None if args.as_json else announce_step,
+                repo_root=resolved_root,
                 only_steps=only_steps,
                 skip_steps=skip_steps,
             )
             if args.apply
-            else plan_updates(home, only_steps=only_steps, skip_steps=skip_steps)
+            else plan_updates(
+                resolved_home,
+                repo_root=resolved_root,
+                only_steps=only_steps,
+                skip_steps=skip_steps,
+            )
         )
         safety_failed = any(
             result.step.name == "mise.installed-tools"
@@ -725,8 +738,8 @@ def run_cli(
             from .generate_render import generate_document
 
             generated = execute_generate(
-                plan_generate(Path(__file__).resolve().parents[1], home, network=False),
-                home,
+                plan_generate(resolved_root, resolved_home, network=False),
+                resolved_home,
                 capture_output=True,
             )
             report = replace(report, generate=generate_document(generated))
@@ -741,13 +754,7 @@ def run_cli(
         )
         return 1
     if args.as_json:
-        print(
-            json.dumps(
-                update_document(report, apply_allowed=apply_allowed),
-                indent=2,
-                sort_keys=True,
-            ),
-        )
+        emit_json(update_document(report, apply_allowed=apply_allowed))
     else:
         _render(report, apply_allowed=apply_allowed)
     return 0 if report.ok else 1

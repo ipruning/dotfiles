@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from itertools import starmap
 from pathlib import Path
 from typing import cast
 
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
+from .home_paths import expand_home
 from .mise import (
     canonical_mise_environment,
     canonical_mise_executable,
@@ -20,24 +20,11 @@ from .mise import (
 from .models import Finding, Severity
 
 SKILLSHARE_MISE_TOOL = "skillshare"
-SKILLSHARE_SYSTEM_PATHS = tuple(
-    starmap(
-        Path("/").joinpath,
-        (
-            ("opt", "homebrew", "bin", "skillshare"),
-            ("home", "linuxbrew", ".linuxbrew", "bin", "skillshare"),
-            ("usr", "local", "bin", "skillshare"),
-        ),
-    )
+SKILLSHARE_SYSTEM_PATHS = (
+    Path("/opt/homebrew/bin/skillshare"),
+    Path("/home") / "linuxbrew/.linuxbrew/bin/skillshare",
+    Path("/usr/local/bin/skillshare"),
 )
-
-
-def _expand_home(value: str, home: Path) -> Path:
-    if value == "~":
-        return home
-    if value.startswith("~/"):
-        return home / value[2:]
-    return Path(value)
 
 
 def _configured_skillshare_target(
@@ -62,7 +49,7 @@ def _configured_skillshare_target(
     mode = skills.get("mode", document.get("mode", "merge"))
     if not isinstance(mode, str) or not mode:
         raise TypeError(f"targets.{name}.skills.mode must be a non-empty string")
-    return _expand_home(path_value, home), mode
+    return expand_home(path_value, home), mode
 
 
 def skillshare_findings(home: Path) -> list[Finding]:
@@ -88,7 +75,7 @@ def skillshare_findings(home: Path) -> list[Finding]:
         source_value = sources.get("skills")
         if not isinstance(source_value, str) or not source_value:
             raise TypeError("sources.skills must be a non-empty string")
-        source_path = _expand_home(source_value, home)
+        source_path = expand_home(source_value, home)
         targets = document.get("targets")
         if targets is not None and not isinstance(targets, dict):
             raise TypeError("targets must be a mapping")

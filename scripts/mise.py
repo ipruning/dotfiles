@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
+from typing import cast
 
 from .host_policy import configured_mise_path
 
@@ -77,3 +79,48 @@ def mise_github_environment(home: Path) -> dict[str, str]:
             environment["MISE_GITHUB_TOKEN"] = token
             break
     return environment
+
+
+def parse_tool_declaration(
+    config_path: Path,
+    *,
+    required: bool = True,
+    document: dict[str, object] | None = None,
+) -> tuple[frozenset[str], dict[str, str]]:
+    """Parse [tools], [alias], and [tool_alias] from a mise TOML config."""
+    if document is None:
+        try:
+            with config_path.open("rb") as config_file:
+                document = cast(dict[str, object], tomllib.load(config_file))
+        except FileNotFoundError:
+            if required:
+                raise ValueError(f"{config_path} is missing") from None
+            return frozenset[str](), {}
+        except (OSError, tomllib.TOMLDecodeError) as error:
+            raise ValueError(
+                f"{config_path} cannot be read as TOML: {error}"
+            ) from error
+    tools = document.get("tools", {})
+    if not isinstance(tools, dict):
+        raise ValueError(f"{config_path} [tools] must be a table")
+    backend_aliases: dict[str, str] = {}
+    for section in ("alias", "tool_alias"):
+        aliases = document.get(section, {})
+        if not isinstance(aliases, dict):
+            raise ValueError(f"{config_path} [{section}] must be a table")
+        for alias, value in aliases.items():
+            if not isinstance(alias, str):
+                raise ValueError(f"{config_path} [{section}] keys must be strings")
+            backend_aliases.pop(alias, None)
+            backend = value.get("backend") if isinstance(value, dict) else value
+            if backend is None:
+                continue
+            if not isinstance(backend, str):
+                raise ValueError(f"{config_path} [{section}] backends must be strings")
+            backend_aliases[alias] = backend
+    tool_names: set[str] = set()
+    for tool in tools:
+        if not isinstance(tool, str):
+            raise ValueError(f"{config_path} [tools] keys must be strings")
+        tool_names.add(tool)
+    return frozenset(tool_names), backend_aliases

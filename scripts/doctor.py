@@ -11,15 +11,16 @@ import subprocess
 import sys
 from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
 from .host_policy import HostPolicyError
-from .mise import canonical_mise_environment, canonical_mise_executable
+from .mise import canonical_mise_executable
 from .models import NOT_APPLICABLE, Severity
 from .process import CommandRunner, run_in_repository
-from .render import emit_error
+from .render import combined_output, emit_error, emit_json, step_environment
 
 
 @dataclass(frozen=True)
@@ -106,18 +107,6 @@ def _parse_report(step: DoctorStep, stdout: str) -> dict[str, object] | None:
     return cast("dict[str, object]", document)
 
 
-def _step_environment(
-    home: Path,
-    step: DoctorStep,
-) -> dict[str, str]:
-    environment = (
-        canonical_mise_environment(home) if step.owner == "mise" else os.environ.copy()
-    )
-    environment.update(step.environment)
-    environment["HOME"] = str(home)
-    return environment
-
-
 def _run_step(
     step: DoctorStep,
     home: Path,
@@ -127,7 +116,7 @@ def _run_step(
     try:
         completed = runner(
             step.command,
-            _step_environment(home, step),
+            step_environment(home, owner=step.owner, extra=step.environment),
             step.timeout_seconds,
         )
     except subprocess.TimeoutExpired:
@@ -139,14 +128,7 @@ def _run_step(
     except OSError as error:
         return DoctorResult(step, Severity.ERROR, reason=str(error))
 
-    output = (
-        "\n".join(
-            part.strip()
-            for part in (completed.stdout, completed.stderr)
-            if part.strip()
-        )
-        or None
-    )
+    output = combined_output(completed)
     try:
         report = _parse_report(step, completed.stdout)
     except ValueError as error:
@@ -231,16 +213,20 @@ def inspect_doctor(
     strict: bool = False,
 ) -> DoctorReport:
     """Run the aggregate read-only checks and retain each command's evidence."""
-    results = [
-        _run_step(step, home, runner=runner)
-        for step in (
-            *_internal_steps(),
-            *_external_steps(
-                home,
-                executable_finder=executable_finder,
-            ),
-        )
-    ]
+    all_steps = (
+        *_internal_steps(),
+        *_external_steps(
+            home,
+            executable_finder=executable_finder,
+        ),
+    )
+    if runner is run_in_repository and len(all_steps) > 1:
+        with ThreadPoolExecutor(max_workers=min(6, len(all_steps))) as pool:
+            results = list(
+                pool.map(lambda step: _run_step(step, home, runner=runner), all_steps)
+            )
+    else:
+        results = [_run_step(step, home, runner=runner) for step in all_steps]
     missing_names = {
         "brew": "brew.doctor",
         "gh": "gh.auth",
@@ -356,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
         emit_error("doctor", str(error), as_json=args.as_json, code=error.code)
         return 1
     if args.as_json:
-        print(json.dumps(_document(report), indent=2, sort_keys=True))
+        emit_json(_document(report))
     else:
         _render(report)
     return 0 if report.ok else 1

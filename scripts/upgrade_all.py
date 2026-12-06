@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -157,11 +158,17 @@ def collect_remaining_updates(
     executable_finder: ExecutableFinder = shutil.which,
 ) -> tuple[RemainingUpdate, ...]:
     """Collect read-only reminders for updates upgrade-all leaves to the operator."""
-    items: list[RemainingUpdate] = list(_probe_mas(home, executable_finder))
-    if mise is not None:
-        items.extend(_probe_mise_repo_pins(repo_root, home, mise))
-        items.extend(_probe_uv_repo_deps(repo_root, home, mise))
-    return tuple(items)
+    if mise is None or executable_finder is not shutil.which:
+        items: list[RemainingUpdate] = list(_probe_mas(home, executable_finder))
+        if mise is not None:
+            items.extend(_probe_mise_repo_pins(repo_root, home, mise))
+            items.extend(_probe_uv_repo_deps(repo_root, home, mise))
+        return tuple(items)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        mas_future = pool.submit(_probe_mas, home, executable_finder)
+        mise_future = pool.submit(_probe_mise_repo_pins, repo_root, home, mise)
+        uv_future = pool.submit(_probe_uv_repo_deps, repo_root, home, mise)
+        return (*mas_future.result(), *mise_future.result(), *uv_future.result())
 
 
 def render_remaining_updates(items: tuple[RemainingUpdate, ...]) -> None:

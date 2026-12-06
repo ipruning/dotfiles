@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -138,9 +139,11 @@ def resolve_native_step(
     """Bind the step to its executable, or return why self-update must be skipped."""
     path = Path(resolved)
     target = path.resolve()
-    mise_root = home / ".local/share/mise"
+    mise_data = Path(os.environ.get("MISE_DATA_DIR") or home / ".local/share/mise")
+    mise_root = mise_data.resolve()
     if (
         target.is_relative_to(mise_root)
+        or path.is_relative_to(mise_data)
         or path.is_relative_to(mise_root)
         or "Cellar" in target.parts
         or any(target.is_relative_to(root) for root in MANAGER_ROOTS)

@@ -6,44 +6,14 @@ import stat
 import subprocess
 from pathlib import Path
 
+from .home_paths import expand_home
 from .models import Finding, Severity
 
 
-def _git_config_defines_identity(config_path: Path) -> bool | None:
-    for key in ("user.name", "user.email"):
-        try:
-            completed = subprocess.run(
-                ["git", "config", "--file", str(config_path), "--get", key],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-        except OSError:
-            return None
-        if completed.returncode > 1:
-            return None
-        if completed.returncode == 1 or not completed.stdout.strip():
-            return False
-    return True
-
-
-def _private_git_identity_ready(private_config: Path, home: Path) -> bool | None:
-    direct_identity = _git_config_defines_identity(private_config)
-    if direct_identity is True:
-        return True
-    if direct_identity is None:
-        return None
+def _git_config_entries(config_path: Path) -> list[tuple[str, str]] | None:
     try:
         completed = subprocess.run(
-            [
-                "git",
-                "config",
-                "--file",
-                str(private_config),
-                "--get-regexp",
-                "-z",
-                r"^includeif\..*\.path$",
-            ],
+            ["git", "config", "--file", str(config_path), "--list", "-z"],
             check=False,
             capture_output=True,
             text=True,
@@ -52,26 +22,51 @@ def _private_git_identity_ready(private_config: Path, home: Path) -> bool | None
         return None
     if completed.returncode > 1:
         return None
-    if completed.returncode == 1:
-        return False
-    identity_configs: list[Path] = []
+    if completed.returncode == 1 or not completed.stdout:
+        return []
+    entries: list[tuple[str, str]] = []
     for record in completed.stdout.split("\0"):
         if not record:
             continue
-        _, _, raw_path = record.partition("\n")
+        key, _, value = record.partition("\n")
+        entries.append((key, value))
+    return entries
+
+
+def _entries_define_identity(entries: list[tuple[str, str]]) -> bool:
+    has_name = any(key == "user.name" and value.strip() for key, value in entries)
+    has_email = any(key == "user.email" and value.strip() for key, value in entries)
+    return has_name and has_email
+
+
+def _git_config_defines_identity(config_path: Path) -> bool | None:
+    entries = _git_config_entries(config_path)
+    if entries is None:
+        return None
+    return _entries_define_identity(entries)
+
+
+def _private_git_identity_ready(private_config: Path, home: Path) -> bool | None:
+    entries = _git_config_entries(private_config)
+    if entries is None:
+        return None
+    if _entries_define_identity(entries):
+        return True
+    identity_configs: list[Path] = []
+    for key, raw_path in entries:
+        if not (key.startswith("includeif.") and key.endswith(".path")):
+            continue
         if not raw_path:
             return False
-        if raw_path.startswith("~/"):
-            config_path = home / raw_path[2:]
-        else:
-            config_path = Path(raw_path)
-            if not config_path.is_absolute():
-                config_path = private_config.parent / config_path
+        config_path = expand_home(raw_path, home)
+        if not config_path.is_absolute():
+            config_path = private_config.parent / config_path
         identity_configs.append(config_path)
-    if not identity_configs:
+    unique_configs = list(dict.fromkeys(identity_configs))
+    if not unique_configs:
         return False
     identity_states = [
-        _git_config_defines_identity(config_path) for config_path in identity_configs
+        _git_config_defines_identity(config_path) for config_path in unique_configs
     ]
     if any(state is None for state in identity_states):
         return None

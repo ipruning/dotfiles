@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import shutil
 import subprocess
 import time
@@ -13,10 +11,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .host_policy import HostPolicyError, mutation_allowed, require_mutation_allowed
-from .mise import canonical_mise_environment, canonical_mise_executable
+from .mise import canonical_mise_executable
 from .models import Status, status_summary
 from .process import CommandRunner, run_in_repository
-from .render import emit_error
+from .render import combined_output, emit_error, emit_json, step_environment
 
 
 @dataclass(frozen=True)
@@ -96,26 +94,6 @@ def _steps(
     return tuple(steps)
 
 
-def _environment(home: Path, step: CleanStep) -> dict[str, str]:
-    environment = (
-        canonical_mise_environment(home) if step.owner == "mise" else os.environ.copy()
-    )
-    environment.update(step.environment)
-    environment["HOME"] = str(home)
-    return environment
-
-
-def _output(completed: subprocess.CompletedProcess[str]) -> str | None:
-    return (
-        "\n".join(
-            part.strip()
-            for part in (completed.stdout, completed.stderr)
-            if part.strip()
-        )
-        or None
-    )
-
-
 def _execute_step(
     step: CleanStep,
     home: Path,
@@ -126,7 +104,11 @@ def _execute_step(
     command = step.command(apply=apply)
     started_at = time.monotonic()
     try:
-        completed = runner(command, _environment(home, step), step.timeout_seconds)
+        completed = runner(
+            command,
+            step_environment(home, owner=step.owner, extra=step.environment),
+            step.timeout_seconds,
+        )
     except subprocess.TimeoutExpired:
         return CleanResult(
             step,
@@ -152,7 +134,7 @@ def _execute_step(
         command,
         exit_code=completed.returncode,
         duration_ms=round((time.monotonic() - started_at) * 1000),
-        output=_output(completed),
+        output=combined_output(completed),
         reason=None if succeeded else f"command exited {completed.returncode}",
     )
 
@@ -280,13 +262,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
     if args.as_json:
-        print(
-            json.dumps(
-                _document(report, apply_allowed=apply_allowed),
-                indent=2,
-                sort_keys=True,
-            ),
-        )
+        emit_json(_document(report, apply_allowed=apply_allowed))
     else:
         _render(report, apply_allowed=apply_allowed)
     return 0 if report.ok else 1

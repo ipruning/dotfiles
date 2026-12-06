@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import platform
 import shlex
 import shutil
 from collections.abc import Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,7 +40,7 @@ from .host_policy import (
 from .mise import canonical_mise_executable
 from .models import CheckReport, ExecutableFinder, Finding, Severity
 from .profiles import HostProfile, resolve_profile
-from .render import finding_document, render_findings
+from .render import emit_json, finding_document, render_findings
 
 AUDIT_ONLY_NON_APPLICABLE_CHECKS = frozenset(
     {
@@ -352,6 +352,46 @@ def _generated_directory_finding(directory_path: Path, label: str) -> Finding:
 HOME_LINK_SCAN_DEPTH = 4
 LIBRARY_LINK_SCAN_DEPTH = 4
 LIBRARY_LINK_SCAN_AREAS = ("Library/Application Support", "Library/Preferences")
+HOME_LINK_SKIP_ROOT_DIRS = frozenset({
+    "Library",
+    ".cache",
+    ".npm",
+    ".bun",
+    ".cargo",
+    ".rustup",
+    ".orbstack",
+    ".docker",
+    ".Trash",
+    "__pycache__",
+})
+LINK_SCAN_SKIP_NESTED_DIRS = frozenset({
+    "Cache",
+    "Caches",
+    "Code Cache",
+    "GPUCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GraphiteDawnCache",
+    "GrShaderCache",
+    "ShaderCache",
+    "IndexedDB",
+    "Local Storage",
+    "Session Storage",
+    "Service Worker",
+    "ServiceWorker",
+    "CachedData",
+    "blob_storage",
+    "CacheStorage",
+    "WebStorage",
+    "Crashpad",
+    "Partitions",
+    "File System",
+    "Shared Dictionary",
+    "Network",
+    "node_modules",
+    ".git",
+    "__pycache__",
+})
 
 
 @dataclass(frozen=True)
@@ -369,33 +409,34 @@ def _collect_symlinks(
 ) -> SymlinkScan:
     links: list[Path] = []
     unreadable_paths: list[Path] = []
-    pending: list[tuple[Path, int]] = [(root, depth)]
+    root_str = str(root)
+    pending: list[tuple[str, int]] = [(root_str, depth)]
     while pending:
         directory, remaining = pending.pop()
+        is_root = directory == root_str
         try:
-            entries = list(os.scandir(directory))
+            with os.scandir(directory) as scanner:
+                entries = list(scanner)
         except OSError:
-            unreadable_paths.append(directory)
+            unreadable_paths.append(Path(directory))
             continue
         for entry in entries:
-            entry_path = Path(entry.path)
             try:
                 if entry.is_symlink():
-                    links.append(entry_path)
+                    links.append(Path(entry.path))
                     continue
-                if (
-                    hidden_root_entries_only
-                    and directory == root
-                    and not entry.name.startswith(".")
-                ):
+                name = entry.name
+                if hidden_root_entries_only and is_root and not name.startswith("."):
                     continue
                 if entry.is_dir(follow_symlinks=False):
-                    if directory == root and entry.name in skip_names:
+                    if is_root and name in skip_names:
+                        continue
+                    if not is_root and name in LINK_SCAN_SKIP_NESTED_DIRS:
                         continue
                     if remaining > 1:
-                        pending.append((entry_path, remaining - 1))
+                        pending.append((entry.path, remaining - 1))
             except OSError:
-                unreadable_paths.append(entry_path)
+                unreadable_paths.append(Path(entry.path))
                 continue
     return SymlinkScan(tuple(links), tuple(unreadable_paths))
 
@@ -406,7 +447,7 @@ def _dangling_repo_link_findings(repo_root: Path, home: Path) -> list[Finding]:
     home_scan = _collect_symlinks(
         home,
         HOME_LINK_SCAN_DEPTH,
-        skip_names=frozenset({"Library"}),
+        skip_names=HOME_LINK_SKIP_ROOT_DIRS,
         hidden_root_entries_only=True,
     )
     links = list(home_scan.links)
@@ -477,7 +518,7 @@ def _bash_integration_finding(
     module_path = repo_root.resolve() / "shell/bash/init.bash"
     try:
         configured = bashrc.is_file() and str(module_path) in bashrc.read_text()
-    except OSError as error:
+    except (OSError, UnicodeError) as error:
         return Finding(
             "shell.bash",
             Severity.WARN,
@@ -559,208 +600,269 @@ def inspect_host(
         )
         for command in required_commands
     )
-    if policy_valid:
-        findings.extend(
-            mise_installation_findings(
-                home,
-                executable_finder=executable_finder,
-                scan_host_path=executable_finder is shutil.which,
-            ),
-        )
-        if mise_shims := mise_shim_finding(
-            home,
-            dotfiles_managed=not host_policy.audit_only,
-        ):
-            findings.append(mise_shims)
-        if executable_finder is shutil.which and (
-            project_uv := mise_project_uv_finding(repo_root, home)
-        ):
-            findings.append(project_uv)
-    if policy_valid and active_system == "Linux":
-        findings.extend(mise_systemd_shim_findings(home))
-    findings.extend(private_git_findings(home))
     skillshare_finding = _check_executable(
         "skillshare",
         required=False,
         executable_finder=executable_finder,
     )
-    findings.append(skillshare_finding)
-    findings.extend(skillshare_findings(home))
-    if policy_valid and executable_finder is shutil.which:
-        ownership = skillshare_ownership_finding(home, skillshare_finding.path)
-        if ownership:
+    owned_tool_finder = shim_aware_finder(executable_finder, home=home)
+
+    # Pre-submit independent read-only I/O checks concurrently on real host runs.
+    project_uv_future: Future[Finding | None] | None = None
+    git_future: Future[list[Finding]] | None = None
+    skillshare_owner_future: Future[Finding | None] | None = None
+    dangling_future: Future[list[Finding]] | None = None
+    host_paths_future: Future[list[Finding]] | None = None
+    session_health_future: Future[list[Finding]] | None = None
+    maxfiles_future: Future[list[Finding]] | None = None
+    pool: ThreadPoolExecutor | None = None
+    if executable_finder is shutil.which:
+        pool = ThreadPoolExecutor(max_workers=6)
+        if policy_valid:
+            project_uv_future = pool.submit(mise_project_uv_finding, repo_root, home)
+            skillshare_owner_future = pool.submit(
+                skillshare_ownership_finding, home, skillshare_finding.path
+            )
+        git_future = pool.submit(private_git_findings, home)
+        dangling_future = pool.submit(_dangling_repo_link_findings, repo_root, home)
+        host_paths_future = pool.submit(
+            host_path_findings, repo_root, home, active_system
+        )
+        if active_profile is not HostProfile.LINUX_LITE:
+            if active_system == "Darwin":
+                session_health_future = pool.submit(
+                    session_health_findings, executable_finder
+                )
+                maxfiles_future = pool.submit(
+                    maxfiles_findings, executable_finder, repo_root
+                )
+            # Warm the single `mise bin-paths` call concurrently.
+            first_tool = next(
+                (spec.tool for spec in FUNCTION_SPECS if spec.tool != "mise"), None
+            )
+            if first_tool is not None:
+                pool.submit(owned_tool_finder, first_tool)
+
+    try:
+        if policy_valid:
+            findings.extend(
+                mise_installation_findings(
+                    home,
+                    executable_finder=executable_finder,
+                    scan_host_path=executable_finder is shutil.which,
+                ),
+            )
+            if mise_shims := mise_shim_finding(
+                home,
+                dotfiles_managed=not host_policy.audit_only,
+            ):
+                findings.append(mise_shims)
+            if project_uv_future is not None and (
+                project_uv := project_uv_future.result()
+            ):
+                findings.append(project_uv)
+        if policy_valid and active_system == "Linux":
+            findings.extend(mise_systemd_shim_findings(home))
+        findings.extend(
+            git_future.result()
+            if git_future is not None
+            else private_git_findings(home)
+        )
+        findings.append(skillshare_finding)
+        findings.extend(skillshare_findings(home))
+        if skillshare_owner_future is not None and (
+            ownership := skillshare_owner_future.result()
+        ):
             findings.append(ownership)
-    findings.extend((
-        _check_executable(
-            "starship", required=False, executable_finder=executable_finder
-        ),
-        _check_executable(
-            "herdr",
-            required=False,
+        findings.extend((
+            _check_executable(
+                "starship", required=False, executable_finder=executable_finder
+            ),
+            _check_executable(
+                "herdr",
+                required=False,
+                executable_finder=executable_finder,
+                missing_action="Install Herdr with its official installer: "
+                "curl -fsSL https://herdr.dev/install.sh | sh",
+            ),
+        ))
+        findings.extend(inspect_herdr(home))
+        effective_env = (
+            env
+            if env is not None
+            else (os.environ if executable_finder is shutil.which else None)
+        )
+        if gh_pager := _gh_pager_finding(
+            home,
             executable_finder=executable_finder,
-            missing_action="Install Herdr with its official installer: "
-            "curl -fsSL https://herdr.dev/install.sh | sh",
-        ),
-    ))
-    findings.extend(inspect_herdr(home))
-    effective_env = (
-        env
-        if env is not None
-        else (os.environ if executable_finder is shutil.which else None)
-    )
-    if gh_pager := _gh_pager_finding(
-        home,
-        executable_finder=executable_finder,
-        env=effective_env,
-    ):
-        findings.append(gh_pager)
-    for command in ("atuin", "zoxide", "hunk", "lazygit", "lazydocker"):
+            env=effective_env,
+        ):
+            findings.append(gh_pager)
+        for command in ("atuin", "zoxide", "hunk", "lazygit", "lazydocker"):
+            findings.append(
+                _check_executable(
+                    command,
+                    required=False,
+                    executable_finder=executable_finder,
+                    missing_action=(
+                        "Preview with mise run mise-sync, then apply with "
+                        "mise run mise-sync -- --apply."
+                    ),
+                ),
+            )
         findings.append(
             _check_executable(
-                command,
+                "btop",
                 required=False,
                 executable_finder=executable_finder,
                 missing_action=(
-                    "Preview with mise run mise-sync, then apply with "
-                    "mise run mise-sync -- --apply."
+                    "Install btop with Homebrew: brew install btop."
+                    if active_system == "Darwin"
+                    else (
+                        "Preview with mise run mise-sync, then apply with "
+                        "mise run mise-sync -- --apply."
+                    )
                 ),
             ),
         )
-    findings.append(
-        _check_executable(
-            "btop",
-            required=False,
-            executable_finder=executable_finder,
-            missing_action=(
-                "Install btop with Homebrew: brew install btop."
-                if active_system == "Darwin"
-                else (
-                    "Preview with mise run mise-sync, then apply with "
-                    "mise run mise-sync -- --apply."
-                )
-            ),
-        ),
-    )
-    findings.extend(_dangling_repo_link_findings(repo_root, home))
-    findings.extend(host_path_findings(repo_root, home, active_system))
-    if active_profile is HostProfile.LINUX_LITE:
-        findings.extend((
-            _bash_integration_finding(
-                repo_root,
-                home,
-                mutation_allowed=bool(host_policy and not host_policy.audit_only),
-            ),
-            _repo_commands_path_finding(repo_root),
-        ))
-        if host_policy and host_policy.audit_only:
-            findings = _apply_audit_only_applicability(findings)
-        return CheckReport(
-            schema_version=1,
-            findings=tuple(findings),
-            profile=active_profile,
+        findings.extend(
+            dangling_future.result()
+            if dangling_future is not None
+            else _dangling_repo_link_findings(repo_root, home)
         )
-    if active_system == "Darwin":
-        findings.extend(session_health_findings(executable_finder))
-        findings.extend(maxfiles_findings(executable_finder, repo_root))
-    findings.append(
-        _check_executable(
-            "tv",
-            required=False,
-            executable_finder=executable_finder,
-        ),
-    )
-    findings.append(
-        _file_capability(
-            "television.config",
-            home / ".config/television/config.toml",
-            "Television configuration",
-        ),
-    )
-    for directory in ("plugins", "completions", "functions"):
-        findings.append(
-            _generated_directory_finding(
-                repo_root / "generated" / directory, directory
-            ),
+        findings.extend(
+            host_paths_future.result()
+            if host_paths_future is not None
+            else host_path_findings(repo_root, home, active_system)
         )
-    if policy_valid:
-        mise_binding = mise_runtime_binding_finding(
-            repo_root / "generated/functions/_mise.bash",
-            home,
-        )
-        if mise_binding:
-            findings.append(mise_binding)
-    owned_tool_finder = shim_aware_finder(executable_finder)
-    for function_spec in FUNCTION_SPECS:
-        tool = function_spec.tool
-        tool_available = (
-            policy_valid and canonical_mise_executable(home) is not None
-            if tool == "mise"
-            else owned_tool_finder(tool) is not None
-        )
-        finding = _owned_generated_capability(
-            f"generated.function.{function_spec.name}",
-            repo_root / "generated/functions" / function_spec.filename,
-            f"Generated {tool} {function_spec.shell} initialization",
-            tool_available=tool_available,
-        )
-        if finding:
-            findings.append(finding)
-    for name, tool, _command, filename, _environment in COMPLETION_SPECS:
-        tool_available = (
-            policy_valid and canonical_mise_executable(home) is not None
-            if tool == "mise"
-            else owned_tool_finder(tool) is not None
-        )
-        finding = _owned_generated_capability(
-            f"generated.completion.{name}",
-            repo_root / "generated/completions" / filename,
-            f"Generated {name} completion",
-            tool_available=tool_available,
-        )
-        if finding:
-            findings.append(finding)
-    for name, _source, _revision, entrypoint in PLUGIN_SPECS:
-        findings.append(
-            _file_capability(
-                f"generated.plugin.{name}",
-                repo_root / "generated/plugins" / name / entrypoint,
-                f"Zsh plugin {name}",
-                "Run mise run generate, then mise run generate -- --apply.",
-            ),
-        )
-    generated_plugins = repo_root / "generated/plugins"
-    owned_plugins = {name for name, _source, _revision, _entrypoint in PLUGIN_SPECS}
-    if generated_plugins.is_dir():
-        for plugin_path in sorted(generated_plugins.iterdir()):
-            if plugin_path.name in owned_plugins or plugin_path.name == ".gitkeep":
-                continue
-            findings.append(
-                Finding(
-                    f"generated.plugin.{plugin_path.name}",
-                    Severity.WARN,
-                    f"generated.plugin.{plugin_path.name}_unowned",
-                    f"Generated plugin {plugin_path.name} has no repository owner",
-                    plugin_path,
-                    "Remove it explicitly if obsolete, or declare it in scripts/generate_specs.py.",
+        if active_profile is HostProfile.LINUX_LITE:
+            findings.extend((
+                _bash_integration_finding(
+                    repo_root,
+                    home,
+                    mutation_allowed=bool(host_policy and not host_policy.audit_only),
                 ),
+                _repo_commands_path_finding(repo_root),
+            ))
+            if host_policy and host_policy.audit_only:
+                findings = _apply_audit_only_applicability(findings)
+            return CheckReport(
+                schema_version=1,
+                findings=tuple(findings),
+                profile=active_profile,
             )
-    if active_system == "Darwin":
+        if active_system == "Darwin":
+            findings.extend(
+                session_health_future.result()
+                if session_health_future is not None
+                else session_health_findings(executable_finder)
+            )
+            findings.extend(
+                maxfiles_future.result()
+                if maxfiles_future is not None
+                else maxfiles_findings(executable_finder, repo_root)
+            )
         findings.append(
             _check_executable(
-                "launchctl",
+                "tv",
                 required=False,
                 executable_finder=executable_finder,
             ),
         )
-    else:
         findings.append(
-            Finding(
-                "macos.launchctl",
-                None,
-                "macos.launchctl_skipped",
-                f"launchctl is not applicable on {active_system}",
+            _file_capability(
+                "television.config",
+                home / ".config/television/config.toml",
+                "Television configuration",
             ),
         )
+        for directory in ("plugins", "completions", "functions"):
+            findings.append(
+                _generated_directory_finding(
+                    repo_root / "generated" / directory, directory
+                ),
+            )
+        if policy_valid:
+            mise_binding = mise_runtime_binding_finding(
+                repo_root / "generated/functions/_mise.bash",
+                home,
+            )
+            if mise_binding:
+                findings.append(mise_binding)
+        for function_spec in FUNCTION_SPECS:
+            tool = function_spec.tool
+            tool_available = (
+                policy_valid and canonical_mise_executable(home) is not None
+                if tool == "mise"
+                else owned_tool_finder(tool) is not None
+            )
+            finding = _owned_generated_capability(
+                f"generated.function.{function_spec.name}",
+                repo_root / "generated/functions" / function_spec.filename,
+                f"Generated {tool} {function_spec.shell} initialization",
+                tool_available=tool_available,
+            )
+            if finding:
+                findings.append(finding)
+        for name, tool, _command, filename, _environment in COMPLETION_SPECS:
+            tool_available = (
+                policy_valid and canonical_mise_executable(home) is not None
+                if tool == "mise"
+                else owned_tool_finder(tool) is not None
+            )
+            finding = _owned_generated_capability(
+                f"generated.completion.{name}",
+                repo_root / "generated/completions" / filename,
+                f"Generated {name} completion",
+                tool_available=tool_available,
+            )
+            if finding:
+                findings.append(finding)
+        for name, _source, _revision, entrypoint in PLUGIN_SPECS:
+            findings.append(
+                _file_capability(
+                    f"generated.plugin.{name}",
+                    repo_root / "generated/plugins" / name / entrypoint,
+                    f"Zsh plugin {name}",
+                    "Run mise run generate, then mise run generate -- --apply.",
+                ),
+            )
+        generated_plugins = repo_root / "generated/plugins"
+        owned_plugins = {name for name, _source, _revision, _entrypoint in PLUGIN_SPECS}
+        if generated_plugins.is_dir():
+            for plugin_path in sorted(generated_plugins.iterdir()):
+                if plugin_path.name in owned_plugins or plugin_path.name == ".gitkeep":
+                    continue
+                findings.append(
+                    Finding(
+                        f"generated.plugin.{plugin_path.name}",
+                        Severity.WARN,
+                        f"generated.plugin.{plugin_path.name}_unowned",
+                        f"Generated plugin {plugin_path.name} has no repository owner",
+                        plugin_path,
+                        "Remove it explicitly if obsolete, or declare it in scripts/generate_specs.py.",
+                    ),
+                )
+        if active_system == "Darwin":
+            findings.append(
+                _check_executable(
+                    "launchctl",
+                    required=False,
+                    executable_finder=executable_finder,
+                ),
+            )
+        else:
+            findings.append(
+                Finding(
+                    "macos.launchctl",
+                    None,
+                    "macos.launchctl_skipped",
+                    f"launchctl is not applicable on {active_system}",
+                ),
+            )
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
     if host_policy and host_policy.audit_only:
         findings = _apply_audit_only_applicability(findings)
     return CheckReport(
@@ -809,13 +911,7 @@ def main(argv: list[str] | None = None) -> int:
             strict=args.strict,
         )
         document["profile"] = report.profile.value
-        print(
-            json.dumps(
-                document,
-                indent=2,
-                sort_keys=True,
-            ),
-        )
+        emit_json(document)
     else:
         print(f"Profile: {report.profile.value}")
         render_findings(report, include_ok=args.include_ok)

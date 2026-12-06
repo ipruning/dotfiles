@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import json
 import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from .models import ExecutableFinder, Finding, FindingReport, Severity
-from .render import emit_error, finding_document, render_findings
+from .render import emit_error, emit_json, finding_document, render_findings
 
 BASH_SUFFIXES = {".bash", ".sh"}
 ZSH_SUFFIXES = {".zsh"}
@@ -86,11 +85,13 @@ def collect_shell_files(repo_root: Path) -> list[ShellFile]:
         if file_path.is_symlink() or not file_path.is_file():
             continue
         try:
-            head = file_path.read_bytes().split(b"\n", 2)
+            with file_path.open("rb") as stream:
+                first_bytes = stream.readline(4096)
+                second_bytes = stream.readline(4096)
         except OSError:
             continue
-        first_line = head[0].decode(errors="replace")
-        second_line = head[1].decode(errors="replace") if len(head) > 1 else ""
+        first_line = first_bytes.rstrip(b"\r\n").decode(errors="replace")
+        second_line = second_bytes.rstrip(b"\r\n").decode(errors="replace")
         dialect = shell_dialect(relative, first_line, second_line)
         if dialect:
             files.append(ShellFile(path=file_path, dialect=dialect))
@@ -213,13 +214,7 @@ def main(argv: list[str] | None = None) -> int:
         emit_error("shell", str(error), as_json=args.as_json)
         return 1
     if args.as_json:
-        print(
-            json.dumps(
-                finding_document(report, operation="shell"),
-                indent=2,
-                sort_keys=True,
-            ),
-        )
+        emit_json(finding_document(report, operation="shell"))
     else:
         render_findings(report, include_ok=args.include_ok)
     return 0 if report.is_ok() else 1
