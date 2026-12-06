@@ -37,7 +37,7 @@ _.python.venv = { path = ".venv" }
 
 [tasks.diff]
 description = "Report configuration drift without changing files"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.sync diff "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.sync diff "$@"'
 
 [tasks.restore]
 description = "Preview or apply one reference application"
@@ -49,11 +49,11 @@ run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.sync adopt "$@"'
 
 [tasks.check]
 description = "Inspect this host's required and optional capabilities"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.check "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.check "$@"'
 
 [tasks.doctor]
 description = "Aggregate read-only repository and host health checks"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.check --all "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.check --all "$@"'
 
 [tasks.clean]
 description = "Preview or apply package-manager cleanup"
@@ -89,15 +89,15 @@ run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.host inventory "$@"'
 
 [tasks.zsh-profile]
 description = "Profile Zsh startup time"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.zsh_profile "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.zsh_profile "$@"'
 
 [tasks.lint]
 description = "Inspect repository paths, manifest, and symlinks"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.lint repo "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.lint repo "$@"'
 
 [tasks.shell]
 description = "Check shell files with syntax and ShellCheck gates"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.lint shell "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.lint shell "$@"'
 
 [tasks.format]
 description = "Check Python, TOML, and Markdown formatting and style"
@@ -132,13 +132,18 @@ suites = [
     "services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog-test",
 ]
 with concurrent.futures.ThreadPoolExecutor(max_workers=len(suites)) as pool:
-    results = list(pool.map(lambda s: subprocess.run([sys.executable, s], capture_output=True, text=True), suites))
-for res in results:
+    results = list(pool.map(lambda s: (s, subprocess.run([sys.executable, "-B", s], capture_output=True, text=True)), suites))
+exit_code = 0
+for suite, res in results:
     if res.stdout:
         sys.stdout.write(res.stdout)
     if res.stderr:
         sys.stderr.write(res.stderr)
-sys.exit(max((r.returncode for r in results), default=0))
+    if res.returncode != 0:
+        detail = f"signal {-res.returncode}" if res.returncode < 0 else f"exit {res.returncode}"
+        print(f"FAILED {suite} ({detail})", file=sys.stderr)
+        exit_code = 128 + (-res.returncode) if res.returncode < 0 else res.returncode
+sys.exit(exit_code)
 '
 """
 
@@ -148,7 +153,7 @@ run = "ty check scripts tests"
 
 [tasks.secrets]
 description = "Scan all tracked working-tree files for hardcoded secrets"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.lint secrets "$@"'
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.lint secrets "$@"'
 
 [tasks.workflows]
 description = "Check GitHub Actions workflows for errors and security issues"

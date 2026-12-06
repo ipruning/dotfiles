@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -48,8 +49,15 @@ def _validate_relative(raw: object, field: str) -> Path:
     if not isinstance(raw, str) or not raw.strip():
         raise ManifestError(f"{field}: path must be a non-empty string")
     path = Path(raw)
-    if path.is_absolute() or ".." in path.parts or raw.startswith("~"):
-        raise ManifestError(f"{field}: path must be relative without '..': {raw}")
+    if (
+        not path.parts
+        or path.is_absolute()
+        or ".." in path.parts
+        or raw.startswith("~")
+    ):
+        raise ManifestError(
+            f"{field}: path must be non-empty relative without '..': {raw}"
+        )
     return path
 
 
@@ -139,7 +147,9 @@ def _compare(
     try:
         ref_kind = _file_kind(reference)
         live_kind = _file_kind(live)
-        if ref_kind in {"file", "dir"} and live_kind == "link":
+        # Treat both direct leaf symlinks and files reached through a parent
+        # directory symlink to reference/ as already converged.
+        if ref_kind in {"file", "dir"} and live_kind is not None:
             try:
                 if live.samefile(reference):
                     return
@@ -203,19 +213,26 @@ def inspect_drift(
     return drifts
 
 
-def _backup_live(home: Path, live: Path, stamp: str) -> Path:
-    backup_root = home / ".local/state/dotfiles/restore-backups" / stamp
+def _backup_live(home: Path, live: Path, backup_root: Path) -> Path:
     relative = live.relative_to(home) if live.is_relative_to(home) else Path(live.name)
     destination = backup_root / relative
     destination.parent.mkdir(parents=True, exist_ok=True)
     if live.is_symlink():
         destination.symlink_to(live.readlink())
         live.unlink()
-    elif live.is_dir():
-        shutil.move(str(live), str(destination))
     else:
         shutil.move(str(live), str(destination))
     return destination
+
+
+def _restore_from_backup(backup: Path, live: Path) -> None:
+    if live.is_symlink():
+        live.unlink()
+    if backup.is_symlink():
+        live.symlink_to(backup.readlink())
+        backup.unlink()
+    else:
+        shutil.move(str(backup), str(live))
 
 
 def restore_app(
@@ -235,9 +252,20 @@ def restore_app(
     ]
     if not drifts:
         return 0, [f"OK      restore {app}: already converged"]
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+
     messages: list[str] = []
     failed = False
+    backup_root: Path | None = None
+
+    def _get_backup_root() -> Path:
+        nonlocal backup_root
+        if backup_root is None:
+            parent = home / ".local/state/dotfiles/restore-backups"
+            parent.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+            backup_root = Path(tempfile.mkdtemp(dir=parent, prefix=f"{stamp}-"))
+        return backup_root
+
     for drift in drifts:
         if drift.kind == "unreadable":
             messages.append(f"ERROR   {drift.live}: {drift.detail}")
@@ -246,12 +274,21 @@ def restore_app(
         if not apply:
             messages.append(f"PLANNED link {drift.live} -> {drift.reference}")
             continue
+        backup: Path | None = None
         try:
             validate_confined_parent(drift.live, home, "live")
+            if drift.live.exists() and drift.reference.exists():
+                try:
+                    if drift.live.samefile(drift.reference):
+                        messages.append(
+                            f"OK      {drift.live}: already points to reference"
+                        )
+                        continue
+                except FileNotFoundError:
+                    pass
             drift.live.parent.mkdir(parents=True, exist_ok=True)
-            backup: Path | None = None
             if drift.live.exists() or drift.live.is_symlink():
-                backup = _backup_live(home, drift.live, stamp)
+                backup = _backup_live(home, drift.live, _get_backup_root())
             if drift.reference.is_symlink():
                 drift.live.symlink_to(drift.reference.readlink())
             else:
@@ -261,22 +298,84 @@ def restore_app(
             note = f" (backup: {backup})" if backup else ""
             messages.append(f"LINKED  {drift.live} -> {drift.reference}{note}")
         except (OSError, ValueError) as error:
-            messages.append(f"ERROR   {drift.live}: {error}")
+            rollback_note = ""
+            if backup is not None and (backup.exists() or backup.is_symlink()):
+                try:
+                    _restore_from_backup(backup, drift.live)
+                    rollback_note = " (restored original live path)"
+                except OSError as rb_error:
+                    rollback_note = f" (rollback failed: {rb_error}; original preserved at {backup})"
+            messages.append(f"ERROR   {drift.live}: {error}{rollback_note}")
             failed = True
     return (1 if failed else 0), messages
 
 
-def _git_path_dirty(repo_root: Path, target: Path) -> bool:
-    if not (repo_root / ".git").exists():
-        return False
-    relative = target.relative_to(repo_root).as_posix()
+def _check_git_clean_batch(repo_root: Path, targets: list[Path]) -> list[str]:
+    """Fail-closed Git cleanliness check (including ignored files) for all targets."""
+    if not targets or not (repo_root / ".git").exists():
+        return []
+    relatives = sorted({t.relative_to(repo_root).as_posix() for t in targets})
     completed = subprocess.run(
-        ["git", "-C", str(repo_root), "status", "--porcelain=v1", "--", relative],
+        [
+            "git",
+            "-C",
+            str(repo_root),
+            "status",
+            "--porcelain=v1",
+            "--ignored",
+            "--",
+            *relatives,
+        ],
         check=False,
         capture_output=True,
         text=True,
     )
-    return completed.returncode == 0 and bool(completed.stdout.strip())
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        return [f"ERROR   git status check failed: {detail or completed.returncode}"]
+    dirty_lines = [line for line in completed.stdout.splitlines() if line.strip()]
+    if not dirty_lines:
+        return []
+    return [
+        f"ERROR   {line[3:]}: uncommitted or ignored Git state ({line[:2].strip()}); commit, revert, or clean first"
+        for line in dirty_lines
+    ]
+
+
+def _remove_path(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _stage_and_swap_adopt(live: Path, reference: Path) -> None:
+    """Copy live into a sibling temp path first, then swap onto reference with rollback."""
+    reference.parent.mkdir(parents=True, exist_ok=True)
+    stage_dir = Path(
+        tempfile.mkdtemp(dir=reference.parent, prefix=f".{reference.name}.stage-")
+    )
+    staged = stage_dir / reference.name
+    old_stash: Path | None = None
+    try:
+        if live.is_symlink():
+            staged.symlink_to(live.readlink())
+        elif live.is_dir():
+            shutil.copytree(live, staged, symlinks=True)
+        else:
+            shutil.copy2(live, staged)
+
+        if reference.exists() or reference.is_symlink():
+            old_stash = stage_dir / f"old.{reference.name}"
+            reference.rename(old_stash)
+        try:
+            staged.rename(reference)
+        except OSError:
+            if old_stash is not None and (old_stash.exists() or old_stash.is_symlink()):
+                old_stash.rename(reference)
+            raise
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
 
 def adopt_app(
@@ -286,47 +385,54 @@ def adopt_app(
     *,
     apply: bool = False,
 ) -> tuple[int, list[str]]:
-    """Preview or copy live files back into reference/ for one application."""
+    """Preview or copy live files back into reference/ (and remove deleted live paths)."""
     if apply:
         require_mutation_allowed(home)
-    drifts = [
-        d
-        for d in inspect_drift(repo_root, home, app, require_links=False)
-        if d.kind != "only-reference"
-    ]
+    drifts = inspect_drift(repo_root, home, app, require_links=False)
     if not drifts:
         return 0, [f"OK      adopt {app}: no live differences"]
-    messages: list[str] = []
-    failed = False
+
     ref_root = repo_root / "reference"
+    pre_errors: list[str] = []
     for drift in drifts:
         if drift.kind == "unreadable":
-            messages.append(f"ERROR   {drift.live}: {drift.detail}")
-            failed = True
-            continue
-        if _git_path_dirty(repo_root, drift.reference):
-            messages.append(
-                f"ERROR   {drift.reference}: has uncommitted Git changes; commit or revert first"
-            )
-            failed = True
-            continue
-        if not apply:
-            messages.append(f"PLANNED adopt {drift.live} -> {drift.reference}")
+            pre_errors.append(f"ERROR   {drift.live}: {drift.detail}")
             continue
         try:
             validate_confined_parent(drift.reference, ref_root, "reference")
-            drift.reference.parent.mkdir(parents=True, exist_ok=True)
-            if drift.reference.is_symlink() or drift.reference.is_file():
-                drift.reference.unlink()
-            elif drift.reference.is_dir():
-                shutil.rmtree(drift.reference)
-            if drift.live.is_symlink():
-                drift.reference.symlink_to(drift.live.readlink())
-            elif drift.live.is_dir():
-                shutil.copytree(drift.live, drift.reference, symlinks=True)
+            if drift.kind != "only-reference":
+                validate_confined_parent(drift.live, home, "live")
+        except ValueError as error:
+            pre_errors.append(f"ERROR   {drift.live}: {error}")
+
+    pre_errors.extend(
+        _check_git_clean_batch(
+            repo_root, [d.reference for d in drifts if d.kind != "unreadable"]
+        )
+    )
+    if pre_errors:
+        return 1, pre_errors
+
+    if not apply:
+        return 0, [
+            (
+                f"PLANNED remove {d.reference} (deleted in live)"
+                if d.kind == "only-reference"
+                else f"PLANNED adopt {d.live} -> {d.reference}"
+            )
+            for d in drifts
+        ]
+
+    messages: list[str] = []
+    failed = False
+    for drift in drifts:
+        try:
+            if drift.kind == "only-reference":
+                _remove_path(drift.reference)
+                messages.append(f"REMOVED {drift.reference}")
             else:
-                shutil.copy2(drift.live, drift.reference)
-            messages.append(f"ADOPTED {drift.live} -> {drift.reference}")
+                _stage_and_swap_adopt(drift.live, drift.reference)
+                messages.append(f"ADOPTED {drift.live} -> {drift.reference}")
         except (OSError, ValueError) as error:
             messages.append(f"ERROR   {drift.live}: {error}")
             failed = True
@@ -340,6 +446,11 @@ def main(argv: list[str] | None = None) -> int:
     p_diff = sub.add_parser("diff", help="Show drift between reference/ and $HOME.")
     p_diff.add_argument("app", nargs="?", help="Limit to one app from manifest.toml.")
     p_diff.add_argument("--all", action="store_true", help="Include all apps on Linux.")
+    p_diff.add_argument(
+        "--require-links",
+        action="store_true",
+        help="Report regular live files as modified even when bytes match reference.",
+    )
 
     p_restore = sub.add_parser("restore", help="Preview or link one app into $HOME.")
     p_restore.add_argument("app", help="App name from manifest.toml.")
@@ -360,6 +471,7 @@ def main(argv: list[str] | None = None) -> int:
                 home,
                 args.app,
                 linux_lite=False if args.all else None,
+                require_links=args.require_links,
             )
             if not drifts:
                 print("No drift.")

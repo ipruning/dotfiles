@@ -313,6 +313,15 @@ def run_process_group(
             output=stdout,
             stderr=stderr,
         ) from None
+    except BaseException:
+        if process.poll() is None:
+            _kill_process_group(process.pid)
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2)
+        raise
     return subprocess.CompletedProcess(
         list(command), process.returncode, stdout or "", stderr or ""
     )

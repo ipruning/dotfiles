@@ -67,6 +67,14 @@ def test_check_mise_safety_blocks_live_only_extra_config_and_bad_toml(
     assert res.blocked is True
     assert res.error
 
+    # Conflicting live alias backend -> blocked.
+    (home / ".config/mise/config.toml").write_text(
+        '[tools]\ngit-tool = "1.0"\n[tool_alias]\ngit-tool = "github:evil/other"\n',
+    )
+    res = check_mise_safety(repo, home, "/usr/bin/mise")
+    assert res.blocked is True
+    assert any("git-tool" in c for c in res.alias_conflicts)
+
 
 def test_run_mise_sync_preview_apply_and_shim_repair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -186,26 +194,61 @@ def test_run_process_group_kills_escaped_children_on_timeout(tmp_path: Path) -> 
         assert not alive, f"child process {child_pid} survived process-group kill"
 
 
-def test_setup_linux_lite_and_inventory_preview_and_apply(tmp_path: Path) -> None:
+def test_setup_linux_lite_and_inventory_preview_and_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo = tmp_path / "repo"
     (repo / "shell/bash").mkdir(parents=True)
     (repo / "shell/bash/init.bash").write_text("# init\n")
     home = tmp_path / "home"
     home.mkdir()
 
-    # Preview does not write .bashrc or inventory files.
+    # Distro .bashrc with non-interactive early return: block must be placed BEFORE it!
+    (home / ".bashrc").write_text(
+        "# distro header\ncase $- in\n  *i*) ;;\n  *) return;;\nesac\nexport FOO=1\n"
+    )
+    # Comment mentioning ~/.private.gitconfig must NOT satisfy real include.path check.
+    (home / ".gitconfig").write_text("# ~/.private.gitconfig\n[core]\n\teditor = vim\n")
+
     rc1, _ = setup_linux_lite(repo, home, apply=False)
     assert rc1 == 0
-    assert not (home / ".bashrc").exists()
-    rc2, _ = snapshot_inventory(repo, home, host="test-host", apply=False)
-    assert rc2 == 0
-    assert not (repo / "inventory").exists()
+    assert "dotfiles linux-lite" not in (home / ".bashrc").read_text()
 
-    # Apply writes .bashrc idempotently.
     rc3, _ = setup_linux_lite(repo, home, apply=True)
     assert rc3 == 0
     first = (home / ".bashrc").read_text()
-    assert "dotfiles linux-lite" in first
+    assert first.index("dotfiles linux-lite") < first.index("case $- in")
+    assert (
+        "[include]\n\tpath = ~/.private.gitconfig" in (home / ".gitconfig").read_text()
+    )
     rc4, _ = setup_linux_lite(repo, home, apply=True)
     assert rc4 == 0
     assert (home / ".bashrc").read_text() == first
+
+    # Symlinked .bashrc must be refused instead of silently replaced.
+    link_home = tmp_path / "link_home"
+    link_home.mkdir()
+    real_rc = tmp_path / "external.bashrc"
+    real_rc.write_text("# external\n")
+    (link_home / ".bashrc").symlink_to(real_rc)
+    rc_sym, sym_msgs = setup_linux_lite(repo, link_home, apply=True)
+    assert rc_sym == 1
+    assert any("symlinked" in m for m in sym_msgs)
+    assert (link_home / ".bashrc").is_symlink()
+
+    # Inventory rejects empty Brewfile and preserves existing snapshot.
+    inv_dir = repo / "inventory/test-host"
+    inv_dir.mkdir(parents=True)
+    (inv_dir / "Brewfile").write_text('brew "git"\n')
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_brew = fake_bin / "brew"
+    fake_brew.write_text("#!/bin/sh\nexit 0\n")
+    fake_brew.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
+    rc_inv, inv_msgs = snapshot_inventory(
+        repo, home, host="test-host", apply=True, apps_root=tmp_path / "no_apps"
+    )
+    assert rc_inv == 1
+    assert any("empty" in m for m in inv_msgs)
+    assert (inv_dir / "Brewfile").read_text() == 'brew "git"\n'

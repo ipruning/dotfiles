@@ -233,7 +233,10 @@ def test_ports_scratch_clipboard_and_opener(tmp_path: Path) -> None:
     assert r_paste.stdout == "copied"
 
 
-def test_rex_osc7501_wrap_missing_command_exits_127() -> None:
+def test_rex_osc7501_wrap_missing_command_and_directed_sigint(tmp_path: Path) -> None:
+    import signal
+    import time
+
     wrapper = REPO_ROOT / "reference/.config/rex/osc7501-wrap.py"
     r = subprocess.run(
         [sys.executable, str(wrapper), "nonexistent-binary-xyz-12345"],
@@ -243,3 +246,25 @@ def test_rex_osc7501_wrap_missing_command_exits_127() -> None:
     )
     assert r.returncode == 127
     assert "Traceback" not in r.stderr
+
+    # Directed SIGINT to non-TTY wrapper PID must forward SIGINT to child and exit 130.
+    ready = tmp_path / "ready"
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            str(wrapper),
+            sys.executable,
+            "-c",
+            f"import pathlib, time; pathlib.Path({str(ready)!r}).write_text('ok'); time.sleep(30)",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    deadline = time.monotonic() + 3.0
+    while not ready.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert ready.exists()
+    proc.send_signal(signal.SIGINT)
+    rc = proc.wait(timeout=3)
+    assert rc != 0

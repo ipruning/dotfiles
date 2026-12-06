@@ -14,6 +14,7 @@ from scripts.generate import (
     bake_starship_continuation,
     guarded_activation,
     run_generate,
+    shim_aware_finder,
 )
 
 
@@ -202,3 +203,73 @@ def test_run_generate_rejects_symlinked_and_dirty_plugin_dir(tmp_path: Path) -> 
     )
     assert rc2 == 1
     assert os.access(plugin / "a.zsh", os.R_OK)
+
+
+def test_run_generate_validates_parent_symlinks_empty_output_and_stale_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    home = tmp_path / "home"
+    (repo / "generated").mkdir(parents=True)
+    home.mkdir()
+
+    # Symlinked generated/functions must fail before running any generator.
+    outside = tmp_path / "outside_funcs"
+    outside.mkdir()
+    (repo / "generated/functions").symlink_to(outside)
+    rc_sym, sym_msgs = run_generate(
+        repo, home, apply=False, network=False, executable_finder=lambda _n: None
+    )
+    assert rc_sym == 1
+    assert any("symlink" in m for m in sym_msgs)
+    (repo / "generated/functions").unlink()
+
+    # Empty generator output fails and preserves existing file.
+    (repo / "generated/functions").mkdir(parents=True)
+    existing = repo / "generated/functions/_zoxide.zsh"
+    existing.write_text("# keep me\n")
+    empty_zoxide = tmp_path / "zoxide"
+    empty_zoxide.write_text("#!/bin/sh\nexit 0\n")
+    empty_zoxide.chmod(0o755)
+    rc_empty, empty_msgs = run_generate(
+        repo,
+        home,
+        apply=True,
+        network=False,
+        executable_finder=lambda n: str(empty_zoxide) if n == "zoxide" else None,
+    )
+    assert rc_empty == 1
+    assert any("empty output" in m for m in empty_msgs)
+    assert existing.read_text() == "# keep me\n"
+
+    # Absent tool removes stale managed file on apply (and previews remove).
+    rc_prev, prev_msgs = run_generate(
+        repo, home, apply=False, network=False, executable_finder=lambda _n: None
+    )
+    assert rc_prev == 0
+    assert any("PLANNED remove" in m and "_zoxide.zsh" in m for m in prev_msgs)
+    assert existing.exists()
+    rc_rm, _ = run_generate(
+        repo, home, apply=True, network=False, executable_finder=lambda _n: None
+    )
+    assert rc_rm == 0
+    assert not existing.exists()
+
+    # shim_aware_finder skips stale shim without active install and falls back to PATH.
+    shims = home / ".local/share/mise/shims"
+    shims.mkdir(parents=True)
+    stale_shim = shims / "demo-tool"
+    stale_shim.write_text("#!/bin/sh\nexit 1\n")
+    stale_shim.chmod(0o755)
+    fallback_dir = tmp_path / "sysbin"
+    fallback_dir.mkdir()
+    real_bin = fallback_dir / "demo-tool"
+    real_bin.write_text("#!/bin/sh\nexit 0\n")
+    real_bin.chmod(0o755)
+    monkeypatch.setenv("MISE_DATA_DIR", str(home / ".local/share/mise"))
+    monkeypatch.setenv("PATH", f"{shims}:{fallback_dir}")
+    finder = shim_aware_finder(
+        lambda name: str(stale_shim) if name == "demo-tool" else None,
+        home=home,
+    )
+    assert finder("demo-tool") == str(real_bin)

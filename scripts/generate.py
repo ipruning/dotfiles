@@ -188,6 +188,19 @@ def shim_aware_finder(
                 if candidate.is_file() and os.access(candidate, os.X_OK):
                     cache[tool] = str(candidate)
                     return cache[tool]
+            # Stale shim without an active mise install: fall back to non-shim PATH entries.
+            non_shim_dirs = [
+                entry
+                for entry in os.environ.get("PATH", "").split(os.pathsep)
+                if entry and Path(entry).resolve() != shims_dir
+            ]
+            fallback = (
+                shutil.which(tool, path=os.pathsep.join(non_shim_dirs))
+                if non_shim_dirs
+                else None
+            )
+            cache[tool] = fallback
+            return fallback
         cache[tool] = found
         return found
 
@@ -327,6 +340,25 @@ def _command_env(spec: GenerateSpec, home: Path) -> dict[str, str]:
     return env
 
 
+def _validate_managed_dirs(repo_root: Path) -> str | None:
+    root_resolved = repo_root.resolve()
+    gen_root = repo_root / "generated"
+    for directory in (
+        gen_root,
+        gen_root / "functions",
+        gen_root / "completions",
+        gen_root / "plugins",
+    ):
+        if directory.is_symlink():
+            return f"generated directory is a symlink: {directory}"
+        if directory.exists():
+            if not directory.is_dir():
+                return f"generated path is not a directory: {directory}"
+            if not directory.resolve().is_relative_to(root_resolved):
+                return f"generated directory escapes repository: {directory}"
+    return None
+
+
 def _validate_plugin_dir(target: Path) -> str | None:
     if target.is_symlink():
         return f"plugin target is a symlink: {target}"
@@ -349,9 +381,11 @@ def _sync_plugin(spec: GenerateSpec, home: Path, *, network: bool, apply: bool) 
     if error := _validate_plugin_dir(spec.target):
         raise RuntimeError(error)
     if spec.target.exists():
+        no_lock_env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
         st = run_process_group(
             (
                 "git",
+                "--no-optional-locks",
                 "-C",
                 str(spec.target),
                 "status",
@@ -359,6 +393,7 @@ def _sync_plugin(spec: GenerateSpec, home: Path, *, network: bool, apply: bool) 
                 "--untracked-files=no",
             ),
             cwd=home,
+            env=no_lock_env,
             timeout_seconds=30,
         )
         if st.returncode != 0:
@@ -366,8 +401,16 @@ def _sync_plugin(spec: GenerateSpec, home: Path, *, network: bool, apply: bool) 
         if st.stdout.strip():
             raise RuntimeError(f"plugin has local tracked edits: {spec.target}")
         head = run_process_group(
-            ("git", "-C", str(spec.target), "rev-parse", "HEAD"),
+            (
+                "git",
+                "--no-optional-locks",
+                "-C",
+                str(spec.target),
+                "rev-parse",
+                "HEAD",
+            ),
             cwd=home,
+            env=no_lock_env,
             timeout_seconds=30,
         ).stdout.strip()
         if head == spec.revision and (
@@ -435,6 +478,8 @@ def _run_generator(spec: GenerateSpec, home: Path) -> tuple[str, bool]:
     )
     if r.returncode != 0:
         raise RuntimeError(f"{spec.name} exited {r.returncode}: {r.stderr.strip()}")
+    if not r.stdout.strip():
+        raise RuntimeError(f"{spec.name} produced empty output")
     content = bake_starship_continuation(spec, r.stdout, home)
     content = guarded_activation(spec, content)
     payload = content.encode()
@@ -461,24 +506,25 @@ def run_generate(
         else executable_finder
     )
     gen_root = repo_root / "generated"
+    if dir_error := _validate_managed_dirs(repo_root):
+        return 1, [f"ERROR   {dir_error}"]
     specs: list[GenerateSpec] = []
+    stale_targets: list[tuple[str, Path, bool]] = []
 
     for name, tool, cmd, filename in FUNCTION_SPECS:
+        target = gen_root / "functions" / filename
         exe = canonical_mise_executable(home) if tool == "mise" else finder(tool)
         if exe:
-            specs.append(
-                GenerateSpec(
-                    name, tool, (exe, *cmd[1:]), gen_root / "functions" / filename
-                )
-            )
+            specs.append(GenerateSpec(name, tool, (exe, *cmd[1:]), target))
+        elif target.exists() or target.is_symlink():
+            stale_targets.append((name, target, False))
     for name, tool, cmd, filename in COMPLETION_SPECS:
+        target = gen_root / "completions" / filename
         exe = canonical_mise_executable(home) if tool == "mise" else finder(tool)
         if exe:
-            specs.append(
-                GenerateSpec(
-                    name, tool, (exe, *cmd[1:]), gen_root / "completions" / filename
-                )
-            )
+            specs.append(GenerateSpec(name, tool, (exe, *cmd[1:]), target))
+        elif target.exists() or target.is_symlink():
+            stale_targets.append((name, target, True))
 
     messages: list[str] = []
     failed = False
@@ -487,6 +533,8 @@ def run_generate(
     if not apply:
         for spec in specs:
             messages.append(f"PLANNED {spec.name} -> {spec.target}")
+        for name, target, _is_comp in stale_targets:
+            messages.append(f"PLANNED remove {name} ({target}, tool absent)")
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             futures = [
@@ -501,6 +549,15 @@ def run_generate(
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
                     messages.append(f"ERROR   {spec.name}: {error}")
                     failed = True
+        for name, target, is_comp in stale_targets:
+            try:
+                target.unlink(missing_ok=True)
+                messages.append(f"REMOVED {name} ({target})")
+                if is_comp:
+                    completions_changed = True
+            except OSError as error:
+                messages.append(f"ERROR   remove {name}: {error}")
+                failed = True
 
     if finder("git"):
         for pname, url, rev, entrypoint in PLUGIN_SPECS:

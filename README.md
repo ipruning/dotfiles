@@ -146,8 +146,7 @@ Starship, Atuin (which owns `Ctrl-R`), and Zoxide (`j`). It provides `..`,
 tools, clone private repositories, sync Skillshare, or expose `commands/`.
 
 The Linux Lite profile checks Git, mise, Herdr, Rex, Amp, Atuin, and btop configuration,
-and reports missing optional capabilities as warnings (`--strict` makes them
-failures).
+and reports missing optional capabilities as warnings.
 
 The full Zsh reference is safe on Linux (`mise run restore -- zsh`): `.zshrc`
 loads `shell/zsh/` and generated completions on every platform, while

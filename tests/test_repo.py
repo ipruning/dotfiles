@@ -148,8 +148,9 @@ def test_lint_repo_clean_and_catches_violations(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / "reference/.config/mise").mkdir(parents=True)
     (repo / "manifest.toml").write_text(
-        '[apps.missing]\nhome = [".missing"]\n',
+        '[apps.missing]\nhome = [".present", ".missing"]\n',
     )
+    (repo / "reference/.present").write_text("ok\n")
     (repo / "reference/.config/mise/config.toml").write_text(
         '[tools]\nfoo = "1.0"\n[tool_alias]\na = "npm:pkg"\nb = "npm:pkg"\n',
     )
@@ -158,17 +159,31 @@ def test_lint_repo_clean_and_catches_violations(tmp_path: Path) -> None:
     (repo / "reference/notes.txt").write_text(f"path = {bad_home}\n")
     _init_git_repo(repo)
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    # Untracked reference file must still fail manifest Git-tracked check.
+    (repo / "reference/.missing").write_text("untracked\n")
 
     errors = lint_repo(repo)
     joined = "\n".join(errors)
     assert "private file must not be tracked" in joined
     assert "absolute home path" in joined
-    assert "no reference path exists" in joined
+    assert "missing tracked reference path reference/.missing" in joined
     assert "duplicate backend" in joined
 
 
-def test_lint_shell_clean_and_catches_syntax_error(tmp_path: Path) -> None:
+def test_lint_shell_clean_and_catches_syntax_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     assert lint_shell(REPO_ROOT) == []
+
+    # When zsh is absent, lint_shell must report skipped Zsh files loudly.
+    assert (
+        lint_shell(
+            REPO_ROOT,
+            executable_finder=lambda n: None if n == "zsh" else shutil.which(n),
+        )
+        == []
+    )
+    assert "SKIPPED zsh -n" in capsys.readouterr().err
 
     repo = tmp_path / "repo"
     (repo / "shell/bash").mkdir(parents=True)
@@ -287,3 +302,9 @@ def test_commands_readme_and_bootstrap_docs() -> None:
     mise_tools = tomllib.loads((REPO_ROOT / "mise.toml").read_text())["tools"]
     for tool in mise_tools:
         assert tool in root_readme, f"{tool} missing from README.md bootstrap section"
+
+    # Retired commands must not remain referenced in manual Zed configs.
+    for zed_file in ("manual/zed/tasks.json", "manual/zed/keymap.json"):
+        text = (REPO_ROOT / zed_file).read_text()
+        assert "zed-image-paste" not in text, zed_file
+        assert "pi-tmux" not in text, zed_file

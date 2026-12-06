@@ -19,19 +19,61 @@ from .common import (
 
 BASH_START = "# >>> dotfiles linux-lite >>>"
 BASH_END = "# <<< dotfiles linux-lite <<<"
+_EARLY_RETURN_RE = re.compile(
+    r"(?m)^[ \t]*(?:case[ \t]+\$-[ \t]+in|\[[ \t]+-z[ \t]+\"\$PS1\"[ \t]+\]|\[\[[ \t]+\$-[ \t]+!=[ \t]+\*i\*[ \t]+\]\])"
+)
+_GH_EXT_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 
 def _upsert_managed_block(existing: str, block: str) -> str:
     pattern = re.compile(
-        rf"{re.escape(BASH_START)}.*?{re.escape(BASH_END)}\n?",
+        rf"{re.escape(BASH_START)}.*?{re.escape(BASH_END)}\n*",
         re.DOTALL,
     )
-    if pattern.search(existing):
-        return pattern.sub(block, existing, count=1)
-    if existing and not existing.endswith("\n"):
-        existing += "\n"
-    prefix = "\n" if existing else ""
-    return f"{existing}{prefix}{block}"
+    cleaned = pattern.sub("", existing)
+
+    # Place before distro non-interactive early-return guards so non-interactive
+    # Bash shells still get ~/.local/bin and mise shims.
+    if guard := _EARLY_RETURN_RE.search(cleaned):
+        before = cleaned[: guard.start()]
+        after = cleaned[guard.start() :]
+        if before and not before.endswith("\n"):
+            before += "\n"
+        sep = "\n" if after and not after.startswith("\n") else ""
+        return f"{before}{block}{sep}{after}"
+
+    if cleaned and not cleaned.endswith("\n"):
+        cleaned += "\n"
+    prefix = "\n" if cleaned and not cleaned.endswith("\n\n") else ""
+    return f"{cleaned}{prefix}{block}"
+
+
+def _git_includes_private(gitconfig: Path) -> tuple[bool, str | None]:
+    if not gitconfig.exists():
+        return False, None
+    completed = subprocess.run(
+        [
+            "git",
+            "config",
+            "--file",
+            str(gitconfig),
+            "--get-all",
+            "include.path",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode == 1:
+        return False, None
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        return (
+            False,
+            f"invalid Git config {gitconfig}: {detail or completed.returncode}",
+        )
+    values = {line.strip() for line in completed.stdout.splitlines() if line.strip()}
+    return "~/.private.gitconfig" in values, None
 
 
 def setup_linux_lite(
@@ -43,15 +85,33 @@ def setup_linux_lite(
     init_script = repo_root / "shell/bash/init.bash"
     if not init_script.is_file():
         return 1, [f"ERROR   missing {init_script}"]
-    messages: list[str] = []
 
     bashrc = home / ".bashrc"
-    existing_bash = bashrc.read_text() if bashrc.is_file() else ""
+    gitconfig = home / ".gitconfig"
+    messages: list[str] = []
+
     desired_block = (
         f'{BASH_START}\n[ -r "{init_script}" ] && . "{init_script}"\n{BASH_END}\n'
     )
+    existing_bash = bashrc.read_text() if bashrc.is_file() else ""
     updated_bash = _upsert_managed_block(existing_bash, desired_block)
-    if updated_bash != existing_bash:
+    need_bash_write = updated_bash != existing_bash
+
+    has_include, git_error = _git_includes_private(gitconfig)
+    if git_error:
+        return 1, [f"ERROR   {git_error}"]
+    need_git_write = not has_include
+
+    if need_bash_write and bashrc.is_symlink():
+        return 1, [
+            f"ERROR   refusing to replace symlinked {bashrc} (-> {bashrc.readlink()})"
+        ]
+    if need_git_write and gitconfig.is_symlink():
+        return 1, [
+            f"ERROR   refusing to replace symlinked {gitconfig} (-> {gitconfig.readlink()})"
+        ]
+
+    if need_bash_write:
         if apply:
             atomic_write_bytes(bashrc, updated_bash.encode())
             messages.append(f"UPDATED {bashrc}")
@@ -60,10 +120,8 @@ def setup_linux_lite(
     else:
         messages.append(f"OK      {bashrc}")
 
-    gitconfig = home / ".gitconfig"
-    existing_git = gitconfig.read_text() if gitconfig.is_file() else ""
-    has_include = "~/.private.gitconfig" in existing_git
-    if not has_include:
+    if need_git_write:
+        existing_git = gitconfig.read_text() if gitconfig.is_file() else ""
         addition = "\n[include]\n\tpath = ~/.private.gitconfig\n"
         updated_git = (
             existing_git.rstrip("\n")
@@ -100,6 +158,19 @@ def _collect_applications(apps_root: Path) -> tuple[str | None, str | None]:
     return apps_text, setapp_text
 
 
+def _parse_gh_extensions(stdout: str) -> tuple[str | None, str | None]:
+    non_empty = [line for line in stdout.splitlines() if line.strip()]
+    if not non_empty:
+        return "", None
+    parsed: list[str] = []
+    for line in non_empty:
+        parts = line.split("\t")
+        if len(parts) < 2 or not _GH_EXT_SLUG_RE.match(parts[1].strip()):
+            return None, f"unrecognized gh extension list line: {line!r}"
+        parsed.append(parts[1].strip())
+    return "\n".join(sorted(parsed)) + "\n", None
+
+
 def snapshot_inventory(
     repo_root: Path,
     home: Path,
@@ -127,6 +198,8 @@ def snapshot_inventory(
             )
             if r.returncode != 0:
                 return 1, [f"ERROR   brew bundle dump failed: {r.stderr.strip()}"]
+            if not r.stdout.strip():
+                return 1, ["ERROR   brew bundle dump produced empty output"]
             outputs[out_dir / "Brewfile"] = r.stdout
         else:
             messages.append(f"PLANNED {out_dir / 'Brewfile'} (brew bundle dump)")
@@ -134,6 +207,8 @@ def snapshot_inventory(
     apps_text, setapp_text = _collect_applications(apps_root)
     if apps_text is not None:
         if apply:
+            if not apps_text.strip():
+                return 1, [f"ERROR   no .app bundles found under {apps_root}"]
             outputs[out_dir / "applications.txt"] = apps_text
         else:
             messages.append(f"PLANNED {out_dir / 'applications.txt'}")
@@ -154,14 +229,10 @@ def snapshot_inventory(
             )
             if r.returncode != 0:
                 return 1, [f"ERROR   gh extension list failed: {r.stderr.strip()}"]
-            lines = sorted(
-                line.split("\t")[1].strip()
-                for line in r.stdout.splitlines()
-                if len(line.split("\t")) >= 2
-            )
-            outputs[out_dir / "gh_extensions.txt"] = (
-                ("\n".join(lines) + "\n") if lines else ""
-            )
+            parsed, err = _parse_gh_extensions(r.stdout)
+            if err is not None or parsed is None:
+                return 1, [f"ERROR   {err}"]
+            outputs[out_dir / "gh_extensions.txt"] = parsed
         else:
             messages.append(
                 f"PLANNED {out_dir / 'gh_extensions.txt'} (gh extension list)"

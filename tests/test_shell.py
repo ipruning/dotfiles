@@ -89,13 +89,16 @@ def test_zsh_startup_and_lazy_compinit_in_real_pty(tmp_path: Path) -> None:
     assert r.returncode == 0, r.stderr
     assert "READY" in r.stdout
 
-    # Interactive PTY triggers zle-line-init -> lazy compinit runs & removes stub.
+    # Interactive PTY triggers zle-line-init -> lazy compinit runs, removes stub,
+    # and replays queued compdef calls (e.g. `compdef _tv tv`) with exact args.
     out = _run_pty_zsh(
         {**env, "PWD": str(REPO_ROOT)},
-        'print -r -- "STUB=$+functions[_dotfiles_init_compinit] Q=$+_dotfiles_compdef_queue W=$(bindkey ^W)"',
+        'print -r -- "STUB=$+functions[_dotfiles_init_compinit] Q=$+_dotfiles_compdef_queue COMP_TV=${_comps[tv]:-NONE} W=$(bindkey ^W)"',
     )
     assert "STUB=0 Q=0" in out, out
     assert "backward-kill-word" in out, out
+    if (REPO_ROOT / "generated/functions/_tv.zsh").is_file():
+        assert "COMP_TV=_tv" in out, out
 
 
 def test_zsh_atuin_uuidv7_and_prompt_env_cache(tmp_path: Path) -> None:
@@ -108,7 +111,9 @@ def test_zsh_atuin_uuidv7_and_prompt_env_cache(tmp_path: Path) -> None:
     (jhs_dir / ".git").mkdir(parents=True)
     (personal_dir / ".git").mkdir(parents=True)
     (home / ".config/gh").mkdir(parents=True)
-    (home / ".config/gh/hosts.yml").write_text("github.com:\n    user: ipruning\n")
+    (home / ".config/gh/hosts.yml").write_text(
+        "github.com:\n    user: ipruning\nghe.example.com:\n    user: corp-user\n"
+    )
     (home / ".modal.toml").write_text(
         '[inactive]\nactive = false\n\n[cacopa]\nactive = true\nenvironment = "dev"\n',
     )
@@ -139,6 +144,8 @@ print -r -- "UUID2=$ATUIN_SESSION"
 cd {shlex.quote(str(personal_dir))}
 _dotfiles_refresh_prompt_env
 print -r -- "PER_GH=$DOTFILES_GH_USER MODAL=$DOTFILES_MODAL_PROFILE STICKY=$DOTFILES_STICKY_NOTE"
+GH_HOST=ghe.example.com _dotfiles_refresh_prompt_env
+print -r -- "GHE_GH=$DOTFILES_GH_USER"
 cd {shlex.quote(str(jhs_dir))}
 _dotfiles_refresh_prompt_env
 print -r -- "JHS_GH=$DOTFILES_GH_USER"
@@ -154,13 +161,14 @@ print -r -- "JHS_GH=$DOTFILES_GH_USER"
     assert r.stderr == ""
     lines = r.stdout.splitlines()
     # Cold parse of both hosts.yml and .modal.toml must emit zero stray lines (e.g. Zsh duplicate `local`).
-    assert len(lines) == 4, lines
+    assert len(lines) == 5, lines
     kv = dict(line.split("=", 1) for line in lines if "=" in line)
     uuid_re = re.compile(r"^[0-9a-f]{12}7[0-9a-f]{3}[89ab][0-9a-f]{15}$")
     assert uuid_re.match(kv["UUID1"]), kv["UUID1"]
     assert uuid_re.match(kv["UUID2"]), kv["UUID2"]
     assert kv["UUID1"] != kv["UUID2"]
     assert "PER_GH=ipruning" in r.stdout
+    assert "GHE_GH=corp-user" in r.stdout
     assert "MODAL=cacopa dev" in r.stdout
     assert "STICKY=focus mode" in r.stdout
     assert "JHS_GH=alex-jhs" in r.stdout
@@ -215,16 +223,45 @@ def test_bash_init_non_interactive_path_and_interactive_startup(tmp_path: Path) 
     assert f"{home}/.bun/bin" in r1.stdout
     assert f"{home}/.local/share/mise/shims" in r1.stdout
 
-    # Interactive source exits cleanly without syntax/runtime errors.
+    # Interactive source exits cleanly and exposes Bash Starship prompt env hook.
+    fake_root = tmp_path / "bash_dotfiles"
+    (fake_root / "shell/bash").mkdir(parents=True)
+    (fake_root / "generated/functions").mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "shell/bash/init.bash", fake_root / "shell/bash/init.bash")
+    (fake_root / "generated/functions/_starship.bash").write_text("# stub\n")
+    fake_starship = home / ".local/bin/starship"
+    fake_starship.write_text("#!/bin/sh\nexit 0\n")
+    fake_starship.chmod(0o755)
+    per_repo = home / "Developer/ipruning/demo"
+    jhs_repo = home / "Developer/jihuanshe/demo"
+    (per_repo / ".git").mkdir(parents=True)
+    (jhs_repo / ".git").mkdir(parents=True)
+    (home / ".config/gh").mkdir(parents=True)
+    (home / ".config/gh/hosts.yml").write_text("github.com:\n    user: ipruning\n")
+    (home / ".sticky_note").write_text("bash-note\n")
     r2 = subprocess.run(
-        ["bash", "-ic", f"source {init_file} && echo BASH_OK"],
+        [
+            "bash",
+            "-ic",
+            (
+                f"source {shlex.quote(str(fake_root / 'shell/bash/init.bash'))} && "
+                f"cd {shlex.quote(str(per_repo))} && _dotfiles_refresh_prompt_env && "
+                'printf "P=%s N=%s\\n" "$DOTFILES_GH_USER" "$DOTFILES_STICKY_NOTE" && '
+                f"cd {shlex.quote(str(jhs_repo))} && _dotfiles_refresh_prompt_env && "
+                'printf "J=%s\\n" "$DOTFILES_GH_USER" && '
+                f"cd {shlex.quote(str(home))} && _dotfiles_refresh_prompt_env && "
+                'printf "OUT=%s\\n" "${DOTFILES_GH_USER:-EMPTY}"'
+            ),
+        ],
         env=env,
         check=False,
         capture_output=True,
         text=True,
     )
     assert r2.returncode == 0, r2.stderr
-    assert "BASH_OK" in r2.stdout
+    assert "P=ipruning N=bash-note" in r2.stdout
+    assert "J=alex-jhs" in r2.stdout
+    assert "OUT=EMPTY" in r2.stdout
 
 
 def test_television_triggers_and_preview_quoting() -> None:

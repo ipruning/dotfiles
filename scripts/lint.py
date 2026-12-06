@@ -247,23 +247,29 @@ def lint_repo(repo_root: Path) -> list[str]:
                         f"{rel_posix}:{lineno}: forbidden absolute home path ({raw})"
                     )
 
-    # Validate manifest.toml
+    # Validate manifest.toml (every mapped entry must exist in Git-tracked paths)
+    tracked_rel = {p.relative_to(repo_root).as_posix() for p in tracked}
     try:
         mappings = load_manifest(repo_root)
-        ref_root = repo_root / "reference"
         for mapping in mappings.values():
-            has_any = any(
-                (ref_root / p).exists() or (ref_root / p).is_symlink()
-                for p in mapping.home_paths
-            ) or any(
-                (ref_root / ".config" / p).exists()
-                or (ref_root / ".config" / p).is_symlink()
-                for p in mapping.xdg_paths
-            )
-            if not has_any:
-                errors.append(
-                    f"manifest.toml [apps.{mapping.name}]: no reference path exists"
-                )
+            for rel_home in mapping.home_paths:
+                expected = f"reference/{rel_home.as_posix()}"
+                prefix = f"{expected}/"
+                if expected not in tracked_rel and not any(
+                    t.startswith(prefix) for t in tracked_rel
+                ):
+                    errors.append(
+                        f"manifest.toml [apps.{mapping.name}]: missing tracked reference path {expected}"
+                    )
+            for rel_xdg in mapping.xdg_paths:
+                expected = f"reference/.config/{rel_xdg.as_posix()}"
+                prefix = f"{expected}/"
+                if expected not in tracked_rel and not any(
+                    t.startswith(prefix) for t in tracked_rel
+                ):
+                    errors.append(
+                        f"manifest.toml [apps.{mapping.name}]: missing tracked reference path {expected}"
+                    )
     except ManifestError as error:
         errors.append(str(error))
 
@@ -372,6 +378,13 @@ def lint_shell(
             continue
         if dialect := shell_dialect(path, head):
             targets.append((path, dialect))
+
+    skipped_zsh = sum(1 for _, d in targets if d == "zsh") if zsh is None else 0
+    if skipped_zsh:
+        print(
+            f"SKIPPED zsh -n for {skipped_zsh} Zsh file(s): zsh is not installed",
+            file=sys.stderr,
+        )
 
     errors: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:

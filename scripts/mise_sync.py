@@ -31,11 +31,17 @@ PREREQUISITE_RUNTIMES = ("go", "node", "ruby", "rust")
 class MiseSafety:
     live_only_tools: tuple[str, ...] = ()
     extra_configs: tuple[Path, ...] = ()
+    alias_conflicts: tuple[str, ...] = ()
     error: str | None = None
 
     @property
     def blocked(self) -> bool:
-        return bool(self.live_only_tools or self.extra_configs or self.error)
+        return bool(
+            self.live_only_tools
+            or self.extra_configs
+            or self.alias_conflicts
+            or self.error
+        )
 
 
 def loaded_global_configs(home: Path, mise: str) -> tuple[Path, ...]:
@@ -80,15 +86,36 @@ def check_mise_safety(repo_root: Path, home: Path, mise: str | None) -> MiseSafe
             backend: alias for alias, backend in ref_aliases.items()
         }
         live_only: set[str] = set()
+        alias_conflicts: set[str] = set()
         for cfg_path in configs:
             if same_file(cfg_path, ref_cfg):
                 continue
-            tools, _aliases = parse_tool_declaration(cfg_path, required=False)
+            tools, live_aliases = parse_tool_declaration(cfg_path, required=False)
+            for alias, backend in live_aliases.items():
+                if alias in ref_aliases and ref_aliases[alias] != backend:
+                    alias_conflicts.add(
+                        f"{alias} (live={backend}, reference={ref_aliases[alias]})"
+                    )
             for tool in tools:
-                normalized = ref_backend_to_alias.get(tool, tool)
+                live_backend = live_aliases.get(tool, tool)
+                ref_backend = ref_aliases.get(tool, tool)
+                if (
+                    tool in live_aliases
+                    and tool in ref_tools
+                    and live_backend != ref_backend
+                ):
+                    alias_conflicts.add(
+                        f"{tool} (live={live_backend}, reference={ref_backend})"
+                    )
+                    continue
+                normalized = ref_backend_to_alias.get(live_backend, live_backend)
                 if normalized not in ref_tools and tool not in ref_tools:
                     live_only.add(tool)
-        return MiseSafety(tuple(sorted(live_only)), extra)
+        return MiseSafety(
+            tuple(sorted(live_only)),
+            extra,
+            tuple(sorted(alias_conflicts)),
+        )
     except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as error:
         return MiseSafety(error=str(error))
 
@@ -113,6 +140,11 @@ def run_mise_sync(
     if safety.live_only_tools:
         messages.append(
             "ERROR   live-only global tools: " + ", ".join(safety.live_only_tools)
+        )
+    if safety.alias_conflicts:
+        messages.append(
+            "ERROR   conflicting live tool aliases: "
+            + ", ".join(safety.alias_conflicts)
         )
     if safety.blocked:
         # Audit-only previews observe drift without failing exit code.

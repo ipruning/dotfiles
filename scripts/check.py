@@ -60,6 +60,59 @@ def _check_git_private(home: Path) -> list[tuple[str, str]]:
     private = home / ".private.gitconfig"
     if not private.is_file():
         return [("WARN", f"git.private: missing {private}")]
+
+    try:
+        mode = private.stat().st_mode
+        if mode & 0o022:
+            issues.append((
+                "WARN",
+                f"git.private: {private} is group/world-writable ({oct(mode & 0o777)}); run chmod 600",
+            ))
+    except OSError as error:
+        issues.append(("WARN", f"git.private: cannot stat {private} ({error})"))
+
+    gitconfig = home / ".gitconfig"
+    if not gitconfig.is_file():
+        issues.append((
+            "WARN",
+            f"git.private: {gitconfig} missing (~/.private.gitconfig not included)",
+        ))
+    else:
+        try:
+            ri_inc = subprocess.run(
+                [
+                    "git",
+                    "config",
+                    "--file",
+                    str(gitconfig),
+                    "--get-all",
+                    "include.path",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if ri_inc.returncode not in {0, 1}:
+                issues.append((
+                    "WARN",
+                    f"git.private: unreadable {gitconfig} ({ri_inc.stderr.strip()})",
+                ))
+            else:
+                inc_values = {
+                    line.strip() for line in ri_inc.stdout.splitlines() if line.strip()
+                }
+                if not any(
+                    expand_home(v, home) == private or v == "~/.private.gitconfig"
+                    for v in inc_values
+                ):
+                    issues.append((
+                        "WARN",
+                        f"git.private: {gitconfig} does not include ~/.private.gitconfig",
+                    ))
+        except (OSError, subprocess.TimeoutExpired) as error:
+            issues.append(("WARN", f"git.private: include probe failed ({error})"))
+
     try:
         r = subprocess.run(
             ["git", "config", "--file", str(private), "--list", "-z"],
@@ -69,18 +122,24 @@ def _check_git_private(home: Path) -> list[tuple[str, str]]:
             timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        return [("WARN", f"git.private: probe failed ({error})")]
+        issues.append(("WARN", f"git.private: probe failed ({error})"))
+        return issues
     if r.returncode != 0:
-        return [("WARN", f"git.private: unreadable ({r.stderr.strip()})")]
+        issues.append(("WARN", f"git.private: unreadable ({r.stderr.strip()})"))
+        return issues
+
     entries = [e.split("\n", 1) for e in r.stdout.split("\0") if "\n" in e]
-    keys = {k.lower() for k, _ in entries}
-    if {"user.name", "user.email"} <= keys:
-        return []
-    # Check conditional includes for user.name + user.email.
+    non_empty_keys = {k.lower() for k, v in entries if v.strip()}
+    if {"user.name", "user.email"} <= non_empty_keys:
+        return issues
+
+    # Check conditional includes for non-empty user.name + user.email.
     includes = sorted({
         expand_home(v, home)
         for k, v in entries
-        if k.lower().startswith("includeif.") and k.lower().endswith(".path")
+        if k.lower().startswith("includeif.")
+        and k.lower().endswith(".path")
+        and v.strip()
     })
     for inc in includes:
         if not inc.is_file():
@@ -93,7 +152,11 @@ def _check_git_private(home: Path) -> list[tuple[str, str]]:
             text=True,
             timeout=10,
         )
-        ik = {e.split("\n", 1)[0].lower() for e in ri.stdout.split("\0") if "\n" in e}
+        ik = {
+            e.split("\n", 1)[0].lower()
+            for e in ri.stdout.split("\0")
+            if "\n" in e and e.split("\n", 1)[1].strip()
+        }
         if not ({"user.name", "user.email"} <= ik):
             issues.append(("WARN", f"git.private: incomplete user.name/email in {inc}"))
     if not includes:
@@ -126,12 +189,42 @@ def _check_mise(home: Path) -> list[tuple[str, str]]:
     return issues
 
 
+def _check_optional_tools(
+    system_name: str, executable_finder: ExecutableFinder
+) -> list[tuple[str, str]]:
+    issues: list[tuple[str, str]] = []
+    optional: list[tuple[str, str]] = [
+        ("starship", "mise run mise-sync -- --apply"),
+        ("atuin", "mise run mise-sync -- --apply"),
+        ("zoxide", "mise run mise-sync -- --apply"),
+        (
+            "btop",
+            "brew install btop"
+            if system_name == "Darwin"
+            else "mise run mise-sync -- --apply",
+        ),
+    ]
+    if system_name == "Darwin":
+        optional.extend((
+            ("tv", "brew install television"),
+            ("fzf", "brew install fzf"),
+        ))
+    for tool, hint in optional:
+        if executable_finder(tool) is None:
+            issues.append(("WARN", f"optional.{tool}: missing ({hint})"))
+    return issues
+
+
 def _check_host_paths(
     repo_root: Path, home: Path, system_name: str
 ) -> list[tuple[str, str]]:
     issues: list[tuple[str, str]] = []
     ref_root = repo_root / "reference"
-    xdg_raw = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    xdg_raw = (
+        os.environ.get("XDG_CONFIG_HOME", "").strip()
+        if home.resolve() == Path.home().resolve()
+        else ""
+    )
     xdg = Path(xdg_raw).expanduser() if xdg_raw else home / ".config"
     for bound in host_bound_paths(repo_root, reference_only=True):
         if bound.kind == "dotfiles_root":
@@ -164,39 +257,64 @@ def _check_host_paths(
     return issues
 
 
-def _check_dangling_repo_links(repo_root: Path, home: Path) -> list[tuple[str, str]]:
+def _scan_dangling_dir(
+    directory: Path,
+    repo_real: Path,
+    *,
+    max_depth: int,
+    skip_names: frozenset[str] = frozenset(),
+) -> list[tuple[str, str]]:
     issues: list[tuple[str, str]] = []
-    repo_real = repo_root.resolve()
-    roots = [home]
-    config_dir = home / ".config"
-    if config_dir.is_dir():
-        roots.append(config_dir)
-    for root in roots:
-        try:
-            with os.scandir(root) as entries:
-                for entry in entries:
-                    if root == home and entry.name in HOME_LINK_SKIP_DIRS:
-                        continue
-                    if not entry.is_symlink():
-                        continue
-                    link = Path(entry.path)
+    if not directory.is_dir() or directory.is_symlink():
+        return issues
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.name in skip_names:
+                    continue
+                path = Path(entry.path)
+                if entry.is_symlink():
                     try:
-                        target = link.readlink()
+                        target = path.readlink()
                         resolved = (
-                            target if target.is_absolute() else (link.parent / target)
+                            target if target.is_absolute() else (path.parent / target)
                         )
                         if (
                             resolved.resolve(strict=False).is_relative_to(repo_real)
-                            and not link.exists()
+                            and not path.exists()
                         ):
                             issues.append((
                                 "WARN",
-                                f"dangling_link: {link} -> {target}",
+                                f"dangling_link: {path} -> {target}",
                             ))
                     except OSError:
                         continue
-        except OSError:
-            continue
+                elif max_depth > 1 and entry.is_dir(follow_symlinks=False):
+                    issues.extend(
+                        _scan_dangling_dir(path, repo_real, max_depth=max_depth - 1)
+                    )
+    except OSError:
+        return issues
+    return issues
+
+
+def _check_dangling_repo_links(
+    repo_root: Path, home: Path, system_name: str
+) -> list[tuple[str, str]]:
+    repo_real = repo_root.resolve()
+    issues = _scan_dangling_dir(
+        home, repo_real, max_depth=1, skip_names=HOME_LINK_SKIP_DIRS
+    )
+    issues.extend(_scan_dangling_dir(home / ".config", repo_real, max_depth=2))
+    issues.extend(
+        _scan_dangling_dir(home / ".gemini/antigravity-cli", repo_real, max_depth=1)
+    )
+    if system_name == "Darwin":
+        for sub in (
+            "Library/Application Support/Code/User",
+            "Library/Application Support/Cursor/User",
+        ):
+            issues.extend(_scan_dangling_dir(home / sub, repo_real, max_depth=1))
     return issues
 
 
@@ -294,6 +412,28 @@ def _check_macos_services(
                 rec = recs[0] if isinstance(recs, list) and recs else recs
                 if not isinstance(rec, dict) or not rec.get("loaded"):
                     issues.append(("WARN", "session_health: LaunchAgent not loaded"))
+                else:
+                    snap_status = rec.get("last_snapshot_status")
+                    if snap_status and snap_status != "ok":
+                        issues.append((
+                            "WARN",
+                            f"session_health: last snapshot status={snap_status}",
+                        ))
+                    if not rec.get("last_snapshot_at"):
+                        issues.append((
+                            "WARN",
+                            "session_health: no snapshot recorded yet",
+                        ))
+                    if delivery_err := rec.get("last_delivery_error"):
+                        issues.append((
+                            "WARN",
+                            f"session_health: last notification delivery error ({delivery_err})",
+                        ))
+                    if firing := rec.get("firing"):
+                        issues.append((
+                            "WARN",
+                            f"session_health: active alerts firing ({firing})",
+                        ))
             except json.JSONDecodeError:
                 issues.append(("WARN", "session_health: invalid JSON from status"))
 
@@ -330,11 +470,11 @@ def _run_external_doctor(name: str, cmd: tuple[str, ...]) -> tuple[str, str] | N
     try:
         r = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as error:
-        return ("WARN", f"{name}: failed ({error})")
+        return ("ERROR", f"{name}: failed ({error})")
     if r.returncode != 0:
         detail = (r.stderr or r.stdout).strip().splitlines()
         first = detail[0] if detail else f"exited {r.returncode}"
-        return ("WARN", f"{name}: {first}")
+        return ("ERROR", f"{name}: {first}")
     return None
 
 
@@ -362,12 +502,13 @@ def run_check(
         lambda: _check_mise(home),
         lambda: _check_git_private(home),
         lambda: _check_host_paths(repo_root, home, sys_name),
-        lambda: _check_dangling_repo_links(repo_root, home),
+        lambda: _check_dangling_repo_links(repo_root, home, sys_name),
         lambda: _check_skillshare(home),
     ]
     if sys_name == "Darwin":
         tasks.append(lambda: _check_macos_services(repo_root, executable_finder))
     if not policy.audit_only:
+        tasks.append(lambda: _check_optional_tools(sys_name, executable_finder))
         gen_dir = repo_root / "generated/functions"
         if not gen_dir.is_dir():
             issues.append((
@@ -381,7 +522,14 @@ def run_check(
 
         def _diff_task() -> list[tuple[str, str]]:
             drifts = inspect_drift(repo_root, home)
-            return [("WARN", f"diff: {len(drifts)} drift item(s)")] if drifts else []
+            out: list[tuple[str, str]] = []
+            unreadable = [d for d in drifts if d.kind == "unreadable"]
+            normal = [d for d in drifts if d.kind != "unreadable"]
+            for d in unreadable:
+                out.append(("ERROR", f"diff: unreadable {d.live} ({d.detail})"))
+            if normal:
+                out.append(("WARN", f"diff: {len(normal)} drift item(s)"))
+            return out
 
         tasks.extend((_lint_task, _diff_task))
         for name, tool, args in (
