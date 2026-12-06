@@ -175,7 +175,13 @@ def _emit_osc7577(
 
     fd = os.open(tty_path, os.O_WRONLY | os.O_NOCTTY)
     try:
-        os.write(fd, seq)
+        view = memoryview(seq)
+        total = 0
+        while total < len(seq):
+            written = os.write(fd, view[total:])
+            if written <= 0:
+                return False
+            total += written
     finally:
         os.close(fd)
     return True

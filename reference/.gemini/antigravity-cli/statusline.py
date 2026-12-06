@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 _SUBPROCESS_ERRORS = (OSError, subprocess.SubprocessError)
+_PARSE_ERRORS = (OSError, ValueError, TypeError)
+_BACKOFF_SCHEDULE = (5.0, 15.0, 30.0, 60.0)
 
 
 def _xdg_dir(env_name: str, default_rel: str) -> Path:
@@ -42,8 +46,21 @@ def _write_cache_atomic(cache_dir: Path, cache_file: Path, value: str) -> None:
                 tmp_path.unlink()
 
 
+def _read_fail_state(fail_file: Path, cache_key: str) -> tuple[int, float]:
+    try:
+        if fail_file.is_symlink():
+            return 0, 0.0
+        data = json.loads(fail_file.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("key") == cache_key:
+            return int(data["count"]), float(data["retry_after"])
+    except _PARSE_ERRORS:
+        pass
+    return 0, 0.0
+
+
 def _report_rex_resume(state: dict) -> None:
-    if not os.environ.get("OSC7577_TOKEN"):
+    token = os.environ.get("OSC7577_TOKEN")
+    if not token:
         return
     conv_id = state.get("conversation_id") or state.get("session_id")
     if not isinstance(conv_id, str) or not conv_id:
@@ -58,10 +75,12 @@ def _report_rex_resume(state: dict) -> None:
     )
     cwd_str = cwd if isinstance(cwd, str) else ""
     ppid = os.getppid()
-    cache_key = f"{conv_id}\t{cwd_str}"
+    token_hash = hashlib.sha256(token.encode()).hexdigest()[:16]
+    cache_key = f"{conv_id}\t{cwd_str}\t{token_hash}"
 
     cache_dir = _xdg_dir("XDG_CACHE_HOME", "~/.cache") / "rex-osc7577"
     cache_file = cache_dir / f"agy-{ppid}.state"
+    fail_file = cache_dir / f"agy-{ppid}.fail"
     try:
         if (
             not cache_dir.is_symlink()
@@ -71,6 +90,11 @@ def _report_rex_resume(state: dict) -> None:
             return
     except OSError:
         pass
+
+    now = time.time()
+    fail_count, retry_after = _read_fail_state(fail_file, cache_key)
+    if fail_count > 0 and now < retry_after:
+        return
 
     cmd = [
         "/usr/bin/python3",
@@ -85,6 +109,7 @@ def _report_rex_resume(state: dict) -> None:
     ]
     if cwd_str:
         cmd.extend(["--cwd", cwd_str])
+    succeeded = False
     try:
         res = subprocess.run(
             cmd,
@@ -93,10 +118,27 @@ def _report_rex_resume(state: dict) -> None:
             timeout=2,
             check=False,
         )
-        if res.returncode == 0:
-            _write_cache_atomic(cache_dir, cache_file, cache_key)
+        succeeded = res.returncode == 0
     except _SUBPROCESS_ERRORS:
-        pass
+        succeeded = False
+
+    with contextlib.suppress(OSError):
+        if succeeded:
+            _write_cache_atomic(cache_dir, cache_file, cache_key)
+            if not fail_file.is_symlink():
+                fail_file.unlink(missing_ok=True)
+        else:
+            next_count = fail_count + 1
+            delay = _BACKOFF_SCHEDULE[min(next_count - 1, len(_BACKOFF_SCHEDULE) - 1)]
+            _write_cache_atomic(
+                cache_dir,
+                fail_file,
+                json.dumps({
+                    "key": cache_key,
+                    "count": next_count,
+                    "retry_after": round(now + delay, 3),
+                }),
+            )
 
 
 def main() -> None:

@@ -2,7 +2,10 @@
 """Run any command while reporting OSC 7501 (Program Status Protocol) to Rex.
 
 Writes escape sequences directly to /dev/tty so command stdout/stderr stay
-untouched even when piped. Stdlib-only and Python 3.9+ compatible.
+untouched even when piped. Cancellation contract: interactive users send
+foreground process-group Ctrl-C (SIGINT), while programmatic callers should
+cancel the wrapper with SIGTERM (unconditionally forwarded to the child).
+Stdlib-only and Python 3.9+ compatible.
 """
 
 from __future__ import annotations

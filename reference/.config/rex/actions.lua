@@ -349,28 +349,53 @@ def git(*args):
     p = subprocess.run(["git", "-C", repo_root, *args], capture_output=True, text=True)
     return p.returncode, p.stdout.strip(), p.stderr.strip()
 
-def git_at(path, *args):
-    p = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True)
-    return p.returncode, p.stdout.strip(), p.stderr.strip()
-
-def resolve_common_dir(path, raw):
-    return os.path.realpath(raw if os.path.isabs(raw) else os.path.join(path, raw))
+def list_worktrees():
+    p = subprocess.run(
+        ["git", "-C", repo_root, "worktree", "list", "--porcelain", "-z"],
+        capture_output=True,
+        text=True,
+    )
+    if p.returncode != 0:
+        return None, p.stderr.strip() or "git worktree list failed"
+    entries = []
+    cur = {}
+    for token in p.stdout.split("\0"):
+        if token == "":
+            if cur:
+                entries.append(cur)
+                cur = {}
+            continue
+        key, _, val = token.partition(" ")
+        cur[key] = val
+    if cur:
+        entries.append(cur)
+    return entries, None
 
 if os.path.exists(wt_path) or os.path.islink(wt_path):
-    if not os.path.isdir(wt_path):
-        print(json.dumps({"ok": False, "error": f"Path already exists and is not a directory: {wt_path}"}))
+    if os.path.islink(wt_path) or not os.path.isdir(wt_path):
+        print(json.dumps({"ok": False, "error": f"Path already exists and is not a linked worktree directory: {wt_path}"}))
         sys.exit(0)
-    rc_top, wt_top, _ = git_at(wt_path, "rev-parse", "--show-toplevel")
-    if rc_top != 0 or os.path.realpath(wt_top) != os.path.realpath(wt_path):
-        print(json.dumps({"ok": False, "error": f"Path already exists and is not a worktree root: {wt_path}"}))
+    entries, list_err = list_worktrees()
+    if entries is None:
+        print(json.dumps({"ok": False, "error": list_err}))
         sys.exit(0)
-    rc_wc, wt_common, _ = git_at(wt_path, "rev-parse", "--git-common-dir")
-    rc_rc, repo_common, _ = git("rev-parse", "--git-common-dir")
-    if rc_wc != 0 or rc_rc != 0 or resolve_common_dir(wt_path, wt_common) != resolve_common_dir(repo_root, repo_common):
-        print(json.dumps({"ok": False, "error": f"Worktree path belongs to another repository: {wt_path}"}))
+    wt_real = os.path.realpath(wt_path)
+    matched_idx = None
+    matched_entry = None
+    for idx, entry in enumerate(entries):
+        if os.path.realpath(entry.get("worktree", "")) == wt_real:
+            matched_idx = idx
+            matched_entry = entry
+            break
+    if matched_entry is None:
+        print(json.dumps({"ok": False, "error": f"Path is not a registered linked worktree of this repository: {wt_path}"}))
         sys.exit(0)
-    rc_br, wt_branch, _ = git_at(wt_path, "rev-parse", "--abbrev-ref", "HEAD")
-    if rc_br != 0 or wt_branch != raw_branch:
+    if matched_idx == 0:
+        print(json.dumps({"ok": False, "error": f"Refusing to reuse main checkout path as a worktree: {wt_path}"}))
+        sys.exit(0)
+    ref = matched_entry.get("branch", "")
+    wt_branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ""
+    if wt_branch != raw_branch:
         print(json.dumps({
             "ok": False,
             "error": f"Worktree path {wt_path} is checked out on {wt_branch or 'detached HEAD'!r}, not {raw_branch!r}",
