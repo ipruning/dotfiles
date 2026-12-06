@@ -23,6 +23,9 @@ if command -v starship >/dev/null 2>&1 && [[ -f "$GENERATED_FUNCTIONS_DIR/_stars
   typeset -g _dotfiles_modal_mtime="" _dotfiles_modal_cached=""
   _dotfiles_refresh_prompt_env() {
     local dir="$PWD" in_repo=0
+    local hosts_file mtime host found line u
+    local modal_file mmtime sec act menv k v note
+    local -a st mst
     while true; do
       if [[ -e "$dir/.git" ]]; then
         in_repo=1
@@ -36,14 +39,18 @@ if command -v starship >/dev/null 2>&1 && [[ -f "$GENERATED_FUNCTIONS_DIR/_stars
       if [[ "$PWD/" == "$HOME/Developer/jihuanshe/"* ]]; then
         export DOTFILES_GH_USER="alex-jhs"
       else
-        local hosts_file="$HOME/.config/gh/hosts.yml" mtime=""
+        hosts_file="$HOME/.config/gh/hosts.yml"
+        mtime=""
         if [[ -r "$hosts_file" ]]; then
-          local -a st
+          st=()
           zstat -A st +mtime -- "$hosts_file" 2>/dev/null && mtime="${st[1]}"
           if [[ -z "$mtime" || "$mtime" != "$_dotfiles_gh_hosts_mtime" ]]; then
             _dotfiles_gh_hosts_mtime="$mtime"
             _dotfiles_gh_default_user=""
-            local host="${GH_HOST:-github.com}:" found=0 line u
+            host="${GH_HOST:-github.com}:"
+            found=0
+            line=""
+            u=""
             while IFS= read -r line; do
               if [[ "$line" == *"$host"* ]]; then
                 found=1
@@ -67,14 +74,20 @@ if command -v starship >/dev/null 2>&1 && [[ -f "$GENERATED_FUNCTIONS_DIR/_stars
         fi
       fi
 
-      local modal_file="$HOME/.modal.toml" mmtime=""
+      modal_file="$HOME/.modal.toml"
+      mmtime=""
       if [[ -r "$modal_file" ]]; then
-        local -a mst
+        mst=()
         zstat -A mst +mtime -- "$modal_file" 2>/dev/null && mmtime="${mst[1]}"
         if [[ -z "$mmtime" || "$mmtime" != "$_dotfiles_modal_mtime" ]]; then
           _dotfiles_modal_mtime="$mmtime"
           _dotfiles_modal_cached=""
-          local line sec="" act="" menv="" k v
+          line=""
+          sec=""
+          act=""
+          menv=""
+          k=""
+          v=""
           while IFS= read -r line || [[ -n "$line" ]]; do
             if [[ "$line" == '['*']' ]]; then
               if [[ -n "$sec" && "$act" == true ]]; then
@@ -122,7 +135,7 @@ if command -v starship >/dev/null 2>&1 && [[ -f "$GENERATED_FUNCTIONS_DIR/_stars
     fi
 
     if [[ -r "$HOME/.sticky_note" ]]; then
-      local note="$(<"$HOME/.sticky_note")"
+      note="$(<"$HOME/.sticky_note")"
       note="${note%$'\n'}"
       if [[ -n "$note" ]]; then
         export DOTFILES_STICKY_NOTE="$note"

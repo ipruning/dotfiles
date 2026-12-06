@@ -117,7 +117,8 @@ def test_zsh_atuin_uuidv7_and_prompt_env_cache(tmp_path: Path) -> None:
     fake_root = tmp_path / "dotfiles"
     (fake_root / "shell/zsh").mkdir(parents=True)
     (fake_root / "generated/functions").mkdir(parents=True)
-    shutil.copy2(REPO_ROOT / "shell/zsh/env.zsh", fake_root / "shell/zsh/env.zsh")
+    for name in ("env.zsh", "macos.zsh", "surge.zsh"):
+        shutil.copy2(REPO_ROOT / "shell/zsh" / name, fake_root / "shell/zsh" / name)
     (fake_root / "generated/functions/_starship.zsh").write_text("# stub\n")
     (fake_root / "generated/functions/_atuin.zsh").write_text("# stub\n")
     fake_bin = tmp_path / "bin"
@@ -135,12 +136,12 @@ print -r -- "UUID1=$ATUIN_SESSION"
 unset ATUIN_SESSION
 source {shlex.quote(str(fake_root / "shell/zsh/env.zsh"))}
 print -r -- "UUID2=$ATUIN_SESSION"
-cd {shlex.quote(str(jhs_dir))}
-_dotfiles_refresh_prompt_env
-print -r -- "JHS_GH=$DOTFILES_GH_USER MODAL=$DOTFILES_MODAL_PROFILE STICKY=$DOTFILES_STICKY_NOTE"
 cd {shlex.quote(str(personal_dir))}
 _dotfiles_refresh_prompt_env
-print -r -- "PER_GH=$DOTFILES_GH_USER"
+print -r -- "PER_GH=$DOTFILES_GH_USER MODAL=$DOTFILES_MODAL_PROFILE STICKY=$DOTFILES_STICKY_NOTE"
+cd {shlex.quote(str(jhs_dir))}
+_dotfiles_refresh_prompt_env
+print -r -- "JHS_GH=$DOTFILES_GH_USER"
 """
     r = subprocess.run(
         ["zsh", "-fc", script],
@@ -150,15 +151,19 @@ print -r -- "PER_GH=$DOTFILES_GH_USER"
         text=True,
     )
     assert r.returncode == 0, r.stderr
-    kv = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+    assert r.stderr == ""
+    lines = r.stdout.splitlines()
+    # Cold parse of both hosts.yml and .modal.toml must emit zero stray lines (e.g. Zsh duplicate `local`).
+    assert len(lines) == 4, lines
+    kv = dict(line.split("=", 1) for line in lines if "=" in line)
     uuid_re = re.compile(r"^[0-9a-f]{12}7[0-9a-f]{3}[89ab][0-9a-f]{15}$")
     assert uuid_re.match(kv["UUID1"]), kv["UUID1"]
     assert uuid_re.match(kv["UUID2"]), kv["UUID2"]
     assert kv["UUID1"] != kv["UUID2"]
-    assert "JHS_GH=alex-jhs" in r.stdout
+    assert "PER_GH=ipruning" in r.stdout
     assert "MODAL=cacopa dev" in r.stdout
     assert "STICKY=focus mode" in r.stdout
-    assert "PER_GH=ipruning" in r.stdout
+    assert "JHS_GH=alex-jhs" in r.stdout
 
 
 def test_openv_handles_missing_args_and_op_failure(tmp_path: Path) -> None:
