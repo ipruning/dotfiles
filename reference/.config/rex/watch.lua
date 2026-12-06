@@ -1,9 +1,9 @@
 -- Long-lived Rex event watcher:
---   rex do ~/.config/rex/watch.lua --all [notify=true] [min_seconds=60] [debounce=2]
+--   rex do ~/.config/rex/watch.lua --all [notify=true] [notify_done=true] [min_seconds=300] [debounce=2]
 --
 -- 1. Auto-labels panes as <app>@<dir> or <dir> without overwriting manual labels.
--- 2. Pushes brrr.now notifications when an AI CLI / OSC 7501 task is blocked
---    (after debounce) or finishes/errors after running >= min_seconds.
+-- 2. Optional brrr.now notifications (off by default; pass notify=true to enable
+--    blocked/error alerts, and notify_done=true or min_seconds=<N> for long completions).
 
 local TERMINAL = "com.superlogical.terminal"
 
@@ -29,8 +29,9 @@ local BLOCKED_KIND_ZH = {
 }
 
 local args = rex.args or {}
-local NOTIFY_ENABLED = args.notify ~= "false" and args.notify ~= "0"
-local MIN_DONE_SECONDS = tonumber(args.min_seconds) or 60
+local NOTIFY_ENABLED = args.notify == "true" or args.notify == "1"
+local NOTIFY_DONE = args.notify_done == "true" or args.notify_done == "1" or args.min_seconds ~= nil
+local MIN_DONE_SECONDS = tonumber(args.min_seconds) or 300
 local MIN_ERROR_SECONDS = tonumber(args.min_error_seconds) or 5
 local BLOCKED_DEBOUNCE = tonumber(args.debounce) or 2
 
@@ -373,7 +374,7 @@ rex.on("terminal.program_status_changed", function(ctx, ev)
   working_since[bid] = nil
   local elapsed = started and (os.time() - started) or 0
 
-  if state == "done" and prev == "working" and elapsed >= MIN_DONE_SECONDS then
+  if NOTIFY_DONE and state == "done" and prev == "working" and elapsed >= MIN_DONE_SECONDS then
     local s_label, subtitle, thread_id = build_context_labels(sid, bid, rec)
     send_brrr(
       HOSTNAME .. " · " .. s_label .. "：任务已完成",
