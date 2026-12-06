@@ -393,7 +393,8 @@ rex.on("terminal.program_status_changed", function(ctx, ev)
   end
 end)
 
-seed_existing_state()
+-- Defer initial seeding until rex do --all attaches to existing sessions.
+rex.after(0.2, seed_existing_state)
 rex.log(
   "info",
   "rex watch ready on " .. HOSTNAME .. " (brrr=" .. (BRRR_BIN or "disabled") .. ", min_seconds=" .. tostring(MIN_DONE_SECONDS) .. ")"
