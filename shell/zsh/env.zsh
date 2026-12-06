@@ -15,28 +15,43 @@ PLUGINS_DIR="$DOTFILES_ROOT/generated/plugins"
 # 👇 zsh Theme
 if command -v starship >/dev/null 2>&1 && [[ -f "$GENERATED_FUNCTIONS_DIR/_starship.zsh" ]]; then
   source "$GENERATED_FUNCTIONS_DIR/_starship.zsh" || eval "$(starship init zsh)"
+  # Skip spawning a second `starship prompt --right` on every prompt unless opted in.
+  [[ -z ${DOTFILES_STARSHIP_RPROMPT:-} ]] && unset RPROMPT
 fi
 
 # 👇 zsh options
 setopt interactivecomments
 
-# 👇 Editor
-if [[ "$TERM_PROGRAM" == "vscode" && -n ${commands[cursor]:-} ]]; then
-  export EDITOR="${commands[cursor]} --wait"
+# 👇 Editor (resolve via $path without triggering full hash-table rehash)
+_dotfiles_find_bin() {
+  local dir
+  for dir in $path; do
+    if [[ -x "$dir/$1" && ! -d "$dir/$1" ]]; then
+      REPLY="$dir/$1"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if [[ "$TERM_PROGRAM" == "vscode" ]] && _dotfiles_find_bin cursor; then
+  export EDITOR="$REPLY --wait"
   export VISUAL="$EDITOR"
-elif [[ ( "$TERM_PROGRAM" == "zed" || "$TERM_PROGRAM" == "ghostty" || "$TERM_PROGRAM" == "rex" ) && -n ${commands[zed]:-} ]]; then
-  export EDITOR="${commands[zed]} --wait"
+elif [[ "$TERM_PROGRAM" == "zed" || "$TERM_PROGRAM" == "ghostty" || "$TERM_PROGRAM" == "rex" ]] && _dotfiles_find_bin zed; then
+  export EDITOR="$REPLY --wait"
   export VISUAL="$EDITOR"
 elif [[ -z ${EDITOR:-} ]]; then
   for _editor in nvim vim vi; do
-    if [[ -n ${commands[$_editor]:-} ]]; then
-      export EDITOR="${commands[$_editor]}"
+    if _dotfiles_find_bin "$_editor"; then
+      export EDITOR="$REPLY"
       export VISUAL="${VISUAL:-$EDITOR}"
       break
     fi
   done
   unset _editor
 fi
+unfunction _dotfiles_find_bin
+unset REPLY
 
 # Assigning a vi-like EDITOR/VISUAL switches Zsh to viins unless emacs mode is
 # re-asserted before plugins and tools bind keys on the main keymap.
@@ -142,6 +157,8 @@ fi
 
 # 👇 fast-syntax-highlighting
 if [[ -f "$PLUGINS_DIR"/fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh ]]; then
+  typeset -gx FAST_WORK_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/fsh"
+  [[ -d "$FAST_WORK_DIR" ]] || mkdir -p "$FAST_WORK_DIR"
   source "$PLUGINS_DIR"/fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh
 fi
 

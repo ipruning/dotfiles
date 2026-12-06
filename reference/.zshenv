@@ -50,6 +50,9 @@ _dotfiles_core_path() {
   # on PATH yet.
   [[ -d "$HOME/.local/share/mise/shims" ]] && path=("$HOME/.local/share/mise/shims" $path)
 
+  # OrbStack CLI tools (appended, matching ~/.orbstack/shell/init.zsh).
+  [[ -d "$HOME/.orbstack/bin" ]] && path+=("$HOME/.orbstack/bin")
+
   export PATH
 }
 

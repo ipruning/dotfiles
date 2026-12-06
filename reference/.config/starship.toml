@@ -32,24 +32,27 @@ style = "bold yellow"
 [custom.gh_user]
 # 集换社工作目录由 ~/Developer/jihuanshe/mise.toml 的 GH_TOKEN 换成 alex-jhs，
 # 经 mise shim 启动的 gh 使用它；其他目录显示 hosts.yml 里全局 active 的账号。
-command = "case \"$PWD/\" in \"$HOME/Developer/jihuanshe/\"*) printf '%s\\n' alex-jhs ;; *) awk -v host=\"${GH_HOST:-github.com}:\" 'index($0,host){found=1} found&&/user:/{print $2;exit}' \"$HOME/.config/gh/hosts.yml\" ;; esac"
-format = '[\[$symbol$output\]]($style) '
+command = "case \"$PWD/\" in \"$HOME/Developer/jihuanshe/\"*) printf '%s\\n' alex-jhs ;; *) [ -f \"$HOME/.config/gh/hosts.yml\" ] || exit 0; host=\"${GH_HOST:-github.com}:\"; found=0; while IFS= read -r line; do case \"$line\" in *\"$host\"*) found=1 ;; *'user:'*) if [ \"$found\" = 1 ]; then u=\"${line#*user:}\"; while [ \"${u# }\" != \"$u\" ]; do u=\"${u# }\"; done; printf '%s\\n' \"$u\"; break; fi ;; esac; done < \"$HOME/.config/gh/hosts.yml\" ;; esac"
+format = '([\[$symbol$output\]]($style) )'
 require_repo = true
+shell = ["/bin/sh"]
 style = "bold dimmed yellow"
-when = "[ -f ~/.config/gh/hosts.yml ]"
+when = true
 
 [custom.modal_profile]
-command = "awk -F'[][]' '/^\\[[^]]+\\]$/{if (section && active==\"true\" && !found) { if (env != \"\") { print section \" \" env } else { print section }; found=1; exit } section=$2; active=\"\"; env=\"\"} /^[[:space:]]*active[[:space:]]*=[[:space:]]*/ {v=$0; sub(/^[[:space:]]*active[[:space:]]*=[[:space:]]*/, \"\", v); gsub(/[[:space:]]/, \"\", v); if (v == \"true\") active=\"true\"} /^[[:space:]]*environment[[:space:]]*=[[:space:]]*/ {env=$0; sub(/^[[:space:]]*environment[[:space:]]*=[[:space:]]*/, \"\", env); gsub(/[[:space:]]/, \"\", env); gsub(/^\\\"|\\\"$/, \"\", env)} END {if (!found && section && active==\"true\") { if (env != \"\") { print section \" \" env } else { print section }}}' ~/.modal.toml"
-format = '[\[$symbol$output\]]($style) '
+command = "[ -f \"$HOME/.modal.toml\" ] || exit 0; awk -F'[][]' '/^\\[[^]]+\\]$/{if (section && active==\"true\" && !found) { if (env != \"\") { print section \" \" env } else { print section }; found=1; exit } section=$2; active=\"\"; env=\"\"} /^[[:space:]]*active[[:space:]]*=[[:space:]]*/ {v=$0; sub(/^[[:space:]]*active[[:space:]]*=[[:space:]]*/, \"\", v); gsub(/[[:space:]]/, \"\", v); if (v == \"true\") active=\"true\"} /^[[:space:]]*environment[[:space:]]*=[[:space:]]*/ {env=$0; sub(/^[[:space:]]*environment[[:space:]]*=[[:space:]]*/, \"\", env); gsub(/[[:space:]]/, \"\", env); gsub(/^\\\"|\\\"$/, \"\", env)} END {if (!found && section && active==\"true\") { if (env != \"\") { print section \" \" env } else { print section }}}' \"$HOME/.modal.toml\""
+format = '([\[$symbol$output\]]($style) )'
 require_repo = true
+shell = ["/bin/sh"]
 style = "bold dimmed green"
-when = "[ -f ~/.modal.toml ]"
+when = true
 
 [custom.sticky_note]
-command = "cat ~/.sticky_note 2>/dev/null"
-when = "test -f ~/.sticky_note"
-format = "📌 [$output]($style) "
+command = "[ -f \"$HOME/.sticky_note\" ] && cat \"$HOME/.sticky_note\""
+format = "(📌 [$output]($style) )"
+shell = ["/bin/sh"]
 style = "bold yellow"
+when = true
 
 [directory]
 read_only = " [RO]"

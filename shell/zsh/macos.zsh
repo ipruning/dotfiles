@@ -3,8 +3,8 @@ function pf() {
   setopt local_options noglob
 
   local PUEUE_TASKS=$(cat <<'EOF'
-pueue status --json | jq -c '.tasks' | jq -r '
-  .[] |
+pueue status --json | jq -r '
+  .tasks[] |
   ( .id | tostring | (" " * (2 - length)) + . ) as $id_padded | # Left-pad ID to 2 chars
   ( .created_at | split("T")[1] | split(".")[0] ) as $created_time | # Extract HH:MM:SS from string
   ( .status | keys[0] ) as $status_raw | ($status_raw + (" " * (8 - ($status_raw | length)))) as $status_padded | # Right-pad Status to 8 chars

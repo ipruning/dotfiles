@@ -27,34 +27,6 @@ autoload -Uz backward-word-match forward-word-match
 zstyle ':zle:*' word-style normal
 zstyle ':zle:*' word-chars "$WORDCHARS"
 
-zle_shell_word_boundaries=(
-  '\|' shell-token \
-  '\|\|' shell-token \
-  '\|&' shell-token \
-  '\&' shell-token \
-  '&&' shell-token \
-  '\;' shell-token \
-  '\(' shell-token \
-  '\)' shell-token \
-  '<' shell-token \
-  '<<' shell-token \
-  '<<<' shell-token \
-  '<&' shell-token \
-  '<>' shell-token \
-  '>' shell-token \
-  '>>' shell-token \
-  '>&' shell-token \
-  '[0-9]##<' shell-token \
-  '[0-9]##>' shell-token \
-  '[0-9]##>>' shell-token \
-  '[0-9]##<&' shell-token \
-  '[0-9]##>&' shell-token \
-)
-zstyle ':zle:backward-word' word-context "${zle_shell_word_boundaries[@]}"
-zstyle ':zle:forward-word' word-context "${zle_shell_word_boundaries[@]}"
-unset zle_shell_word_boundaries
-zstyle ':zle:*:shell-token' word-style shell
-
 _dotfiles_zle_shell_boundary_token() {
   emulate -L zsh
   setopt extendedglob

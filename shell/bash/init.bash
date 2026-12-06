@@ -14,6 +14,7 @@ _dotfiles_prepend_path() {
   fi
 }
 
+_dotfiles_prepend_path "$HOME/.bun/bin"
 _dotfiles_prepend_path "$HOME/.local/bin"
 export PATH
 

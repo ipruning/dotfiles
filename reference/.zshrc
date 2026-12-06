@@ -44,17 +44,17 @@ fi
 
 GENERATED_COMPLETIONS_DIR="$DOTFILES_ROOT/generated/completions"
 
-completion_paths=()
-[[ -d "$GENERATED_COMPLETIONS_DIR" ]] && completion_paths+=("$GENERATED_COMPLETIONS_DIR")
-completion_paths+=("${fpath[@]}")
-fpath=("${completion_paths[@]}")
+[[ -d "$GENERATED_COMPLETIONS_DIR" ]] && fpath=("$GENERATED_COMPLETIONS_DIR" $fpath)
+[[ -d "$HOME/.orbstack/shell/completions/zsh" ]] && fpath+=("$HOME/.orbstack/shell/completions/zsh")
 autoload -Uz compinit
 # Expand the age qualifier outside [[ ]], where it would be a literal string.
 stale_compdumps=( ~/.zcompdump(N.mh+24) )
 if [[ ! -s ~/.zcompdump ]] || (( ${#stale_compdumps} )); then
   compinit -i
+  [[ -s ~/.zcompdump ]] && zcompile ~/.zcompdump
 else
   compinit -i -C
+  [[ -s ~/.zcompdump && ( ! -s ~/.zcompdump.zwc || ~/.zcompdump -nt ~/.zcompdump.zwc ) ]] && zcompile ~/.zcompdump
 fi
 unset stale_compdumps
 
@@ -65,7 +65,6 @@ ZSH_SHELL_DIR="$DOTFILES_ROOT/shell/zsh"
     "$ZSH_SHELL_DIR/aliases.zsh"
     "$ZSH_SHELL_DIR/zle.zsh"
     "$ZSH_SHELL_DIR/env.zsh"
-    "$ZSH_SHELL_DIR/env.private.zsh"
     "$ZSH_SHELL_DIR/completions.zsh"  # after env.zsh so fzf-tab plugin is loaded first
   )
   for file in "${config_files[@]}"; do
@@ -73,6 +72,6 @@ ZSH_SHELL_DIR="$DOTFILES_ROOT/shell/zsh"
   done
 }
 
-unset GENERATED_COMPLETIONS_DIR completion_paths ZSH_SHELL_DIR config_files file
+unset GENERATED_COMPLETIONS_DIR ZSH_SHELL_DIR config_files file
 
 :
