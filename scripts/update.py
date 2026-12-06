@@ -76,10 +76,13 @@ def native_updaters(home: Path) -> tuple[tuple[Step, tuple[str, ...]], ...]:
             (".local/bin",),
         ),
         (Step("herdr", "herdr", ("herdr", "update"), 900), (".local/bin/herdr",)),
-        (Step("pi", "pi", ("pi", "update"), 600), (".pi/agent/install",)),
+        (
+            Step("pi", "pi", ("pi", "update"), 600),
+            (".pi/agent/bin", ".pi/agent/install"),
+        ),
         (
             Step("pi.extensions", "pi", ("pi", "update", "--extensions"), 600),
-            (".pi/agent/install",),
+            (".pi/agent/bin", ".pi/agent/install"),
         ),
         (
             Step("codex", "codex", ("codex", "update"), 900),
@@ -297,6 +300,7 @@ def run_update_host(
             ),
         ))
 
+    pre_failed = False
     if mise := canonical_mise_executable(home):
         if not skip_mise_self and _is_standalone_mise(home, mise):
             steps.append(
@@ -311,37 +315,38 @@ def run_update_host(
         conflict = _verify_mise_declaration_matches(repo_root, home, mise)
         if conflict:
             print(f"ERROR   mise ownership conflict: {conflict}", file=sys.stderr)
-            return 1
-        try:
-            owned = _installed_owned_mise_tools(repo_root, home, mise)
-            if owned:
-                steps.extend((
-                    Step(
-                        "mise.installed-tools",
-                        "mise",
-                        (
-                            mise,
-                            "install",
-                            "--locked",
-                            "--yes",
-                            "-C",
-                            str(home),
-                            *owned,
+            pre_failed = True
+        else:
+            try:
+                owned = _installed_owned_mise_tools(repo_root, home, mise)
+                if owned:
+                    steps.extend((
+                        Step(
+                            "mise.installed-tools",
+                            "mise",
+                            (
+                                mise,
+                                "install",
+                                "--locked",
+                                "--yes",
+                                "-C",
+                                str(home),
+                                *owned,
+                            ),
+                            1800,
+                            use_mise_gh=True,
                         ),
-                        1800,
-                        use_mise_gh=True,
-                    ),
-                    Step(
-                        "mise.shims",
-                        "mise",
-                        (mise, "reshim", "--force", "-C", str(home)),
-                        300,
-                        use_mise_env=True,
-                    ),
-                ))
-        except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as error:
-            print(f"ERROR   mise.installed-tools: {error}", file=sys.stderr)
-            return 1
+                        Step(
+                            "mise.shims",
+                            "mise",
+                            (mise, "reshim", "--force", "-C", str(home)),
+                            300,
+                            use_mise_env=True,
+                        ),
+                    ))
+            except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as error:
+                print(f"ERROR   mise.installed-tools: {error}", file=sys.stderr)
+                pre_failed = True
 
     if (bun := executable_finder("bun")) and (
         home / ".bun/install/global/package.json"
@@ -375,9 +380,9 @@ def run_update_host(
     if not apply:
         for step in steps:
             print(f"PLANNED {step.name}: {format_command(step.command)}")
-        return 0
+        return 1 if pre_failed else 0
 
-    failed = False
+    failed = pre_failed
     for step in steps:
         if _run_step(step, home) != 0:
             failed = True
@@ -510,7 +515,14 @@ def _probe_remaining(repo_root: Path, home: Path) -> list[str]:
             changes = [
                 ln.strip()
                 for ln in combined
-                if ln.strip().startswith(("Updated ", "Added ", "Removed "))
+                if ln.strip().startswith((
+                    "Update ",
+                    "Add ",
+                    "Remove ",
+                    "Updated ",
+                    "Added ",
+                    "Removed ",
+                ))
             ]
             return [f"INFO    repo.uv-lock: {ln}" for ln in changes]
         lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
@@ -617,9 +629,16 @@ def run_clean(
                 300,
             ),
         ))
-    # Both preview (--dry-run) and apply execute the underlying commands so preview
-    # shows the concrete items that would be removed and surfaces tool failures.
-    return 1 if any(_run_step(step, home) != 0 for step in steps) else 0
+    # In preview mode, run pure-Rust `mise prune --dry-run` to show concrete items,
+    # but only print planned commands for Homebrew because even `brew --dry-run` can
+    # trigger Portable Ruby self-bootstrap on hosts lacking it.
+    failed = False
+    for step in steps:
+        if not apply and step.tool == "brew":
+            print(f"PLANNED {step.name}: {format_command(step.command)}")
+        elif _run_step(step, home) != 0:
+            failed = True
+    return 1 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:

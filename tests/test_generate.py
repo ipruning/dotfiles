@@ -273,3 +273,18 @@ def test_run_generate_validates_parent_symlinks_empty_output_and_stale_cleanup(
         home=home,
     )
     assert finder("demo-tool") == str(real_bin)
+
+    # When `mise bin-paths` fails, keep the shim instead of falsely treating the tool as absent.
+    broken_mise = home / ".local/bin/mise"
+    broken_mise.parent.mkdir(parents=True, exist_ok=True)
+    broken_mise.write_text("#!/bin/sh\nexit 1\n")
+    broken_mise.chmod(0o755)
+    only_shim_finder = shim_aware_finder(
+        lambda name: (
+            str(stale_shim)
+            if name == "demo-tool"
+            else (str(broken_mise) if name == "mise" else None)
+        ),
+        home=home,
+    )
+    assert only_shim_finder("demo-tool") == str(stale_shim)

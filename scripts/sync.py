@@ -141,20 +141,28 @@ def _file_kind(path: Path) -> str | None:
     return "other"
 
 
+def _live_resolves_to_reference(live: Path, reference: Path) -> bool:
+    """True only when live (via leaf or parent symlink) resolves to reference's path (not hardlinks)."""
+    try:
+        return live.resolve(strict=True) == reference.resolve(strict=True)
+    except OSError:
+        return False
+
+
 def _compare(
     app: str, reference: Path, live: Path, *, require_links: bool
 ) -> Iterator[Drift]:
     try:
         ref_kind = _file_kind(reference)
         live_kind = _file_kind(live)
-        # Treat both direct leaf symlinks and files reached through a parent
-        # directory symlink to reference/ as already converged.
-        if ref_kind in {"file", "dir"} and live_kind is not None:
-            try:
-                if live.samefile(reference):
-                    return
-            except FileNotFoundError:
-                pass
+        # Treat direct leaf symlinks and files reached through a parent symlink
+        # to reference/ as converged, while keeping regular hardlinks visible.
+        if (
+            ref_kind in {"file", "dir"}
+            and live_kind is not None
+            and _live_resolves_to_reference(live, reference)
+        ):
+            return
         if ref_kind != live_kind:
             if ref_kind is None:
                 yield Drift(app, reference, live, "only-live")
@@ -277,15 +285,9 @@ def restore_app(
         backup: Path | None = None
         try:
             validate_confined_parent(drift.live, home, "live")
-            if drift.live.exists() and drift.reference.exists():
-                try:
-                    if drift.live.samefile(drift.reference):
-                        messages.append(
-                            f"OK      {drift.live}: already points to reference"
-                        )
-                        continue
-                except FileNotFoundError:
-                    pass
+            if _live_resolves_to_reference(drift.live, drift.reference):
+                messages.append(f"OK      {drift.live}: already points to reference")
+                continue
             drift.live.parent.mkdir(parents=True, exist_ok=True)
             if drift.live.exists() or drift.live.is_symlink():
                 backup = _backup_live(home, drift.live, _get_backup_root())
@@ -311,13 +313,31 @@ def restore_app(
 
 
 def _check_git_clean_batch(repo_root: Path, targets: list[Path]) -> list[str]:
-    """Fail-closed Git cleanliness check (including ignored files) for all targets."""
-    if not targets or not (repo_root / ".git").exists():
+    """Fail-closed Git cleanliness check (including ignored files) without index locks."""
+    if not targets:
         return []
+    no_lock_env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+    probe = subprocess.run(
+        [
+            "git",
+            "--no-optional-locks",
+            "-C",
+            str(repo_root),
+            "rev-parse",
+            "--is-inside-work-tree",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=no_lock_env,
+    )
+    if probe.returncode != 0 or probe.stdout.strip() != "true":
+        return [f"ERROR   {repo_root} is not a verified Git worktree; refusing adopt"]
     relatives = sorted({t.relative_to(repo_root).as_posix() for t in targets})
     completed = subprocess.run(
         [
             "git",
+            "--no-optional-locks",
             "-C",
             str(repo_root),
             "status",
@@ -329,6 +349,7 @@ def _check_git_clean_batch(repo_root: Path, targets: list[Path]) -> list[str]:
         check=False,
         capture_output=True,
         text=True,
+        env=no_lock_env,
     )
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout).strip()
@@ -392,6 +413,8 @@ def adopt_app(
     if not drifts:
         return 0, [f"OK      adopt {app}: no live differences"]
 
+    mappings = load_manifest(repo_root)
+    top_level_refs = {ref for ref, _ in app_pairs(repo_root, home, mappings[app])}
     ref_root = repo_root / "reference"
     pre_errors: list[str] = []
     for drift in drifts:
@@ -400,8 +423,21 @@ def adopt_app(
             continue
         try:
             validate_confined_parent(drift.reference, ref_root, "reference")
-            if drift.kind != "only-reference":
-                validate_confined_parent(drift.live, home, "live")
+            validate_confined_parent(drift.live, home, "live")
+            if drift.live.is_symlink() and not drift.live.resolve(
+                strict=False
+            ).is_relative_to(home.resolve()):
+                raise ValueError(f"live symlink target is outside {home}: {drift.live}")
+            if drift.kind == "only-reference":
+                for anc in (drift.live.parent, *drift.live.parent.parents):
+                    if anc == home:
+                        break
+                    if anc.is_symlink() and not anc.exists():
+                        raise ValueError(f"live parent is a broken symlink: {anc}")
+                if drift.reference in top_level_refs:
+                    pre_errors.append(
+                        f"ERROR   {drift.reference}: top-level manifest.toml entry deleted in live; update manifest.toml instead of deleting via adopt"
+                    )
         except ValueError as error:
             pre_errors.append(f"ERROR   {drift.live}: {error}")
 

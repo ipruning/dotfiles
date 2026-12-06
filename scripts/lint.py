@@ -247,7 +247,7 @@ def lint_repo(repo_root: Path) -> list[str]:
                         f"{rel_posix}:{lineno}: forbidden absolute home path ({raw})"
                     )
 
-    # Validate manifest.toml (every mapped entry must exist in Git-tracked paths)
+    # Validate manifest.toml (every mapped entry must be Git-tracked AND exist in working tree)
     tracked_rel = {p.relative_to(repo_root).as_posix() for p in tracked}
     try:
         mappings = load_manifest(repo_root)
@@ -255,18 +255,30 @@ def lint_repo(repo_root: Path) -> list[str]:
             for rel_home in mapping.home_paths:
                 expected = f"reference/{rel_home.as_posix()}"
                 prefix = f"{expected}/"
-                if expected not in tracked_rel and not any(
-                    t.startswith(prefix) for t in tracked_rel
-                ):
+                expected_path = repo_root / expected
+                in_tree = expected_path.exists() or expected_path.is_symlink()
+                tracked_exact = expected in tracked_rel and in_tree
+                tracked_dir = any(
+                    t.startswith(prefix)
+                    and ((repo_root / t).exists() or (repo_root / t).is_symlink())
+                    for t in tracked_rel
+                )
+                if not (tracked_exact or tracked_dir):
                     errors.append(
                         f"manifest.toml [apps.{mapping.name}]: missing tracked reference path {expected}"
                     )
             for rel_xdg in mapping.xdg_paths:
                 expected = f"reference/.config/{rel_xdg.as_posix()}"
                 prefix = f"{expected}/"
-                if expected not in tracked_rel and not any(
-                    t.startswith(prefix) for t in tracked_rel
-                ):
+                expected_path = repo_root / expected
+                in_tree = expected_path.exists() or expected_path.is_symlink()
+                tracked_exact = expected in tracked_rel and in_tree
+                tracked_dir = any(
+                    t.startswith(prefix)
+                    and ((repo_root / t).exists() or (repo_root / t).is_symlink())
+                    for t in tracked_rel
+                )
+                if not (tracked_exact or tracked_dir):
                     errors.append(
                         f"manifest.toml [apps.{mapping.name}]: missing tracked reference path {expected}"
                     )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -163,6 +164,19 @@ def test_restore_preview_apply_and_confines_symlink_escape(tmp_path: Path) -> No
     assert (repo / "reference/.config/demo/app.conf").read_text() == "ref-xdg\n"
     assert not (repo / "reference/.config/demo/app.conf").is_symlink()
 
+    # Regular hardlink to reference must NOT be treated as converged under require_links.
+    hard_home = tmp_path / "hard_home"
+    (hard_home / ".config/demo").mkdir(parents=True)
+    os.link(repo / "reference/.demo", hard_home / ".demo")
+    (hard_home / ".config/demo/app.conf").symlink_to(
+        repo / "reference/.config/demo/app.conf"
+    )
+    hard_drifts = inspect_drift(repo, hard_home, app="demo", require_links=True)
+    assert [(d.live.name, d.kind) for d in hard_drifts] == [(".demo", "modified")]
+    rc_hard, _ = restore_app(repo, hard_home, "demo", apply=True)
+    assert rc_hard == 0
+    assert (hard_home / ".demo").is_symlink()
+
 
 def test_restore_rolls_back_backup_when_symlink_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -236,28 +250,62 @@ def test_adopt_preview_apply_and_refuses_dirty_target(tmp_path: Path) -> None:
     assert (repo / "reference/.demo").read_text() == "adopted-value\n"
     assert (repo / "reference/.config/demo/app.conf").read_text() == "second-edit\n"
 
-    # Commit adopted changes, delete live .demo, verify adopt removes reference/.demo.
+    # Deleting a top-level manifest entry in live must be refused by adopt (keep manifest valid).
     subprocess.run(["git", "commit", "-q", "-am", "adopted"], cwd=repo, check=True)
     (home / ".demo").unlink()
-    rc_prev_rm, rm_prev_msgs = adopt_app(repo, home, "demo", apply=False)
-    assert rc_prev_rm == 0
-    assert any("PLANNED remove" in m for m in rm_prev_msgs)
-    rc_rm, _ = adopt_app(repo, home, "demo", apply=True)
-    assert rc_rm == 0
-    assert not (repo / "reference/.demo").exists()
+    rc_top_rm, top_rm_msgs = adopt_app(repo, home, "demo", apply=True)
+    assert rc_top_rm == 1
+    assert any("top-level manifest.toml entry" in m for m in top_rm_msgs)
+    assert (repo / "reference/.demo").is_file()
 
-    # Symlinked live parent escaping $HOME must be refused before reading.
+    # Deleting a nested file inside a directory mapping IS adopted cleanly.
+    dir_repo = tmp_path / "dir_repo"
+    (dir_repo / "reference/.config/bundle").mkdir(parents=True)
+    (dir_repo / "reference/.config/bundle/keep.txt").write_text("keep\n")
+    (dir_repo / "reference/.config/bundle/drop.txt").write_text("drop\n")
+    (dir_repo / "manifest.toml").write_text('[apps.bundle]\nxdg = ["bundle"]\n')
+    subprocess.run(["git", "init", "-q"], cwd=dir_repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=dir_repo, check=True)
+    subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=dir_repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=dir_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=dir_repo, check=True)
+    dir_home = tmp_path / "dir_home"
+    (dir_home / ".config/bundle").mkdir(parents=True)
+    (dir_home / ".config/bundle/keep.txt").write_text("keep\n")
+    rc_nested_rm, _ = adopt_app(dir_repo, dir_home, "bundle", apply=True)
+    assert rc_nested_rm == 0
+    assert not (dir_repo / "reference/.config/bundle/drop.txt").exists()
+
+    # Non-Git repo must be refused fail-closed by adopt.
+    nongit = _make_mini_repo(tmp_path / "nongit_wrap")
+    ng_home = tmp_path / "ng_home"
+    (ng_home / ".config/demo").mkdir(parents=True)
+    (ng_home / ".demo").write_text("changed\n")
+    (ng_home / ".config/demo/app.conf").symlink_to(
+        nongit / "reference/.config/demo/app.conf"
+    )
+    rc_ng, ng_msgs = adopt_app(nongit, ng_home, "demo", apply=True)
+    assert rc_ng == 1
+    assert any("Git worktree" in m for m in ng_msgs)
+
+    # Symlinked live path or live parent escaping $HOME must be refused (including only-reference).
     outside = tmp_path / "outside_live"
     outside.mkdir()
-    (outside / "app.conf").write_text("secret-outside\n")
     esc_home = tmp_path / "esc_home"
     (esc_home / ".config").mkdir(parents=True)
-    (esc_home / ".config/demo").symlink_to(outside)
-    subprocess.run(["git", "commit", "-q", "-am", "rm"], cwd=repo, check=True)
-    rc_esc, esc_msgs = adopt_app(repo, esc_home, "demo", apply=True)
+    (esc_home / ".config/bundle").symlink_to(outside)
+    subprocess.run(["git", "commit", "-q", "-am", "rm"], cwd=dir_repo, check=True)
+    rc_esc, esc_msgs = adopt_app(dir_repo, esc_home, "bundle", apply=True)
     assert rc_esc == 1
     assert any("outside" in m for m in esc_msgs)
-    assert (repo / "reference/.config/demo/app.conf").read_text() == "second-edit\n"
+
+    esc_parent_home = tmp_path / "esc_parent_home"
+    esc_parent_home.mkdir()
+    (esc_parent_home / ".config").symlink_to(outside)
+    rc_ep, ep_msgs = adopt_app(dir_repo, esc_parent_home, "bundle", apply=True)
+    assert rc_ep == 1
+    assert any("outside" in m for m in ep_msgs)
+    assert (dir_repo / "reference/.config/bundle/keep.txt").is_file()
 
 
 def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(

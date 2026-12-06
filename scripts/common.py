@@ -314,8 +314,10 @@ def run_process_group(
             stderr=stderr,
         ) from None
     except BaseException:
+        # Kill the entire process group even if the group leader already exited
+        # while grandchildren still hold stdout/stderr open.
+        _kill_process_group(process.pid)
         if process.poll() is None:
-            _kill_process_group(process.pid)
             try:
                 process.wait(timeout=2)
             except subprocess.TimeoutExpired:
@@ -325,6 +327,47 @@ def run_process_group(
     return subprocess.CompletedProcess(
         list(command), process.returncode, stdout or "", stderr or ""
     )
+
+
+def git_includes_private(gitconfig: Path, home: Path) -> tuple[bool, str | None]:
+    """Check via `git config` whether gitconfig effectively includes ~/.private.gitconfig."""
+    if not gitconfig.exists():
+        return False, None
+    try:
+        completed = subprocess.run(
+            ["git", "config", "--file", str(gitconfig), "--get-all", "include.path"],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return False, f"cannot inspect Git config {gitconfig}: {error}"
+    if completed.returncode == 1:
+        return False, None
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        return (
+            False,
+            f"invalid Git config {gitconfig}: {detail or completed.returncode}",
+        )
+    want = (home / ".private.gitconfig").resolve()
+    base_dir = gitconfig.resolve().parent
+    for raw in completed.stdout.splitlines():
+        val = raw.strip()
+        if not val:
+            continue
+        if val == "~/.private.gitconfig":
+            return True, None
+        candidate = (
+            expand_home(val, home)
+            if val == "~" or val.startswith("~/") or Path(val).is_absolute()
+            else base_dir / val
+        )
+        if candidate.resolve(strict=False) == want:
+            return True, None
+    return False, None
 
 
 def format_command(command: Sequence[str]) -> str:

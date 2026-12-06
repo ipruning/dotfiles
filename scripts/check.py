@@ -23,6 +23,7 @@ from .common import (
     canonical_mise_executable,
     canonical_mise_path,
     expand_home,
+    git_includes_private,
     load_host_policy,
 )
 from .lint import host_bound_paths, lint_repo
@@ -78,40 +79,14 @@ def _check_git_private(home: Path) -> list[tuple[str, str]]:
             f"git.private: {gitconfig} missing (~/.private.gitconfig not included)",
         ))
     else:
-        try:
-            ri_inc = subprocess.run(
-                [
-                    "git",
-                    "config",
-                    "--file",
-                    str(gitconfig),
-                    "--get-all",
-                    "include.path",
-                ],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            if ri_inc.returncode not in {0, 1}:
-                issues.append((
-                    "WARN",
-                    f"git.private: unreadable {gitconfig} ({ri_inc.stderr.strip()})",
-                ))
-            else:
-                inc_values = {
-                    line.strip() for line in ri_inc.stdout.splitlines() if line.strip()
-                }
-                if not any(
-                    expand_home(v, home) == private or v == "~/.private.gitconfig"
-                    for v in inc_values
-                ):
-                    issues.append((
-                        "WARN",
-                        f"git.private: {gitconfig} does not include ~/.private.gitconfig",
-                    ))
-        except (OSError, subprocess.TimeoutExpired) as error:
-            issues.append(("WARN", f"git.private: include probe failed ({error})"))
+        included, inc_err = git_includes_private(gitconfig, home)
+        if inc_err:
+            issues.append(("WARN", f"git.private: {inc_err}"))
+        elif not included:
+            issues.append((
+                "WARN",
+                f"git.private: {gitconfig} does not include ~/.private.gitconfig",
+            ))
 
     try:
         r = subprocess.run(

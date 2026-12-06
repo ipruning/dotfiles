@@ -142,16 +142,17 @@ def shim_aware_finder(
         os.environ.get("MISE_DATA_DIR") or (home or Path.home()) / ".local/share/mise"
     )
     shims_dir = (base / "shims").resolve()
-    bin_paths: list[Path] | None = None
+    bin_paths: tuple[Path, ...] | None = None
+    bin_paths_ok = True
     cache: dict[str, str | None] = {}
 
-    def _load_bin_paths() -> list[Path]:
-        nonlocal bin_paths
+    def _load_bin_paths() -> tuple[Path, ...]:
+        nonlocal bin_paths, bin_paths_ok
         if bin_paths is not None:
             return bin_paths
         mise = executable_finder("mise")
         if mise is None:
-            bin_paths = []
+            bin_paths = ()
             return bin_paths
         try:
             r = subprocess.run(
@@ -161,13 +162,16 @@ def shim_aware_finder(
                 text=True,
                 timeout=10,
             )
-            bin_paths = (
-                [Path(ln.strip()) for ln in r.stdout.splitlines() if ln.strip()]
-                if r.returncode == 0
-                else []
-            )
+            if r.returncode == 0:
+                bin_paths = tuple(
+                    Path(ln.strip()) for ln in r.stdout.splitlines() if ln.strip()
+                )
+            else:
+                bin_paths = ()
+                bin_paths_ok = False
         except OSError, subprocess.TimeoutExpired:
-            bin_paths = []
+            bin_paths = ()
+            bin_paths_ok = False
         return bin_paths
 
     def find(tool: str) -> str | None:
@@ -188,6 +192,11 @@ def shim_aware_finder(
                 if candidate.is_file() and os.access(candidate, os.X_OK):
                     cache[tool] = str(candidate)
                     return cache[tool]
+            if not bin_paths_ok:
+                # Could not query mise bin-paths; keep shim instead of falsely treating
+                # the tool as uninstalled (which would delete existing generated files).
+                cache[tool] = found
+                return found
             # Stale shim without an active mise install: fall back to non-shim PATH entries.
             non_shim_dirs = [
                 entry
