@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from scripts import mise_sync
+from scripts import host, mise_sync, update
 from scripts.common import run_process_group
-from scripts.host import setup_linux_lite, snapshot_inventory
+from scripts.host import RemoteHost, rollout_hosts, setup_linux_lite, snapshot_inventory
 from scripts.mise_sync import check_mise_safety, run_mise_sync
-from scripts.update import Step, resolve_native_step
+from scripts.update import Step, resolve_native_step, run_update_host
 
 
 def test_check_mise_safety_blocks_live_only_extra_config_and_bad_toml(
@@ -168,6 +168,20 @@ def test_resolve_native_step_guards_brew_mise_and_symlinked_home(
     _, skip_other = resolve_native_step(base_step, roots, link_home, str(other))
     assert skip_other is not None
 
+    # 4. Official Pi launcher symlink (~/.local/bin/pi -> ~/.pi/agent/bin/pi) -> accepted
+    pi_real = real_home / ".pi/agent/bin/pi"
+    pi_real.parent.mkdir(parents=True)
+    pi_real.write_text("#!/bin/sh\n")
+    pi_real.chmod(0o755)
+    pi_link = real_home / ".local/bin/pi"
+    pi_link.symlink_to(pi_real)
+    pi_step = Step("pi", "pi", ("pi", "update"), 600)
+    bound_pi, skip_pi = resolve_native_step(
+        pi_step, (".pi/agent/bin", ".pi/agent/install"), link_home, str(pi_link)
+    )
+    assert skip_pi is None
+    assert bound_pi.command == (str(pi_link), "update")
+
 
 def test_run_process_group_kills_escaped_children_on_timeout(tmp_path: Path) -> None:
     pid_file = tmp_path / "child.pid"
@@ -203,9 +217,11 @@ def test_setup_linux_lite_and_inventory_preview_and_apply(
     home = tmp_path / "home"
     home.mkdir()
 
-    # Distro .bashrc with non-interactive early return: block must be placed BEFORE it!
+    # Distro .bashrc with an indented `case $-` inside a function followed by a
+    # top-level early-return guard: block must go BEFORE top-level guard, NOT inside helper().
     (home / ".bashrc").write_text(
-        "# distro header\ncase $- in\n  *i*) ;;\n  *) return;;\nesac\nexport FOO=1\n"
+        "helper() {\n  case $- in *i*) echo hi;; esac\n}\n"
+        "case $- in\n  *i*) ;;\n  *) return;;\nesac\nexport FOO=1\n"
     )
     # Comment mentioning ~/.private.gitconfig must NOT satisfy real include.path check.
     (home / ".gitconfig").write_text("# ~/.private.gitconfig\n[core]\n\teditor = vim\n")
@@ -217,7 +233,11 @@ def test_setup_linux_lite_and_inventory_preview_and_apply(
     rc3, _ = setup_linux_lite(repo, home, apply=True)
     assert rc3 == 0
     first = (home / ".bashrc").read_text()
-    assert first.index("dotfiles linux-lite") < first.index("case $- in")
+    assert (
+        first.index("}\n")
+        < first.index("dotfiles linux-lite")
+        < first.index("\ncase $- in")
+    )
     assert (
         "[include]\n\tpath = ~/.private.gitconfig" in (home / ".gitconfig").read_text()
     )
@@ -252,3 +272,84 @@ def test_setup_linux_lite_and_inventory_preview_and_apply(
     assert rc_inv == 1
     assert any("empty" in m for m in inv_msgs)
     assert (inv_dir / "Brewfile").read_text() == 'brew "git"\n'
+
+
+def test_update_host_continues_independent_steps_on_mise_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    home = tmp_path / "home"
+    (repo / "reference/.config/mise").mkdir(parents=True)
+    (repo / "reference/.config/mise/config.toml").write_text('[tools]\nrg = "14"\n')
+    (home / ".config/mise").mkdir(parents=True)
+    (home / ".config/mise/config.toml").write_text('[tools]\nrg = "15"\n')
+    fake_mise = home / ".local/bin/mise"
+    fake_mise.parent.mkdir(parents=True)
+    fake_mise.write_text("#!/bin/sh\nexit 0\n")
+    fake_mise.chmod(0o755)
+    fake_brew = tmp_path / "brew"
+    fake_brew.write_text("#!/bin/sh\nexit 0\n")
+    fake_brew.chmod(0o755)
+
+    monkeypatch.setattr(
+        mise_sync,
+        "loaded_global_configs",
+        lambda _h, _m: (home / ".config/mise/config.toml",),
+    )
+    ran: list[str] = []
+    monkeypatch.setattr(
+        update,
+        "run_process_group",
+        lambda cmd, **_kw: (
+            ran.append(" ".join(cmd)),
+            subprocess.CompletedProcess(cmd, 0, "", ""),
+        )[1],
+    )
+    monkeypatch.setattr(
+        update, "run_generate", lambda *_a, **_kw: (0, ["OK      generated"])
+    )
+
+    rc = run_update_host(
+        repo,
+        home,
+        apply=True,
+        executable_finder=lambda name: str(fake_brew) if name == "brew" else None,
+        skip_mise_self=True,
+        skip_yazi=True,
+    )
+    assert rc == 1
+    assert any("brew update" in c for c in ran)
+    assert not any("mise install" in c for c in ran)
+
+
+def test_rollout_hosts_preview_and_apply_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(host, "_local_head", lambda _r: "12345678")
+    seen_cmds: list[list[str]] = []
+
+    def fake_ssh(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        seen_cmds.append(cmd)
+        remote_alias = cmd[-2]
+        if remote_alias == "h1":
+            return subprocess.CompletedProcess(cmd, 0, "12345678 dirty=0 drift=0\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "deadbeef dirty=0 drift=1\n", "")
+
+    monkeypatch.setattr(host.subprocess, "run", fake_ssh)
+    targets = (
+        RemoteHost("h1", "$HOME/dotfiles"),
+        RemoteHost("h2", "$HOME/dotfiles", audit_only=True),
+    )
+    rc, lines = rollout_hosts(tmp_path, apply=False, hosts=targets)
+    assert rc == 0
+    assert any(line.startswith("OK      h1 (managed):") for line in lines)
+    assert any(line.startswith("BEHIND  h2 (audit-only):") for line in lines)
+    assert all("-n" in c and "BatchMode=yes" in c for c in seen_cmds)
+    assert not any("git pull" in c[-1] for c in seen_cmds)
+
+    seen_cmds.clear()
+    rc2, _ = rollout_hosts(tmp_path, apply=True, host_filter=("h2",), hosts=targets)
+    assert rc2 == 0
+    assert len(seen_cmds) == 1
+    assert "git pull --ff-only" in seen_cmds[0][-1]
+    assert "mise run -q generate" not in seen_cmds[0][-1]

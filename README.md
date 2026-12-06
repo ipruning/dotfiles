@@ -20,6 +20,7 @@ tasks.
 | Upgrade everything and verify | `mise run upgrade-all` | `mise run upgrade-all -- --apply` |
 | Link mise configuration and install missing baseline tools | `mise run mise-sync` | `mise run mise-sync -- --apply` |
 | Regenerate `generated/` | `mise run generate` | `mise run generate -- --apply` |
+| Sync & verify remote hosts | `mise run rollout` | `mise run rollout -- --apply` |
 | Diagnose failures | `mise run doctor` | read-only |
 
 `upgrade-all -- --apply` updates `mise` itself, advances the shared mise and Yazi baselines, updates Homebrew formulae and casks plus the other host tools, runs the full verification gate (even if an independent host updater fails), and reports any remaining manual updates (`mas`, repository `mise.toml` pins, and `uv.lock`) read-only. Without `--apply`, it previews those stages. It does not commit or push repository changes.

@@ -162,10 +162,14 @@ def test_lint_repo_clean_and_catches_violations(tmp_path: Path) -> None:
     # Untracked reference file must still fail manifest Git-tracked check.
     (repo / "reference/.missing").write_text("untracked\n")
 
+    # Tracked in Git index but deleted from working tree must also fail lint.
+    (repo / "reference/.present").unlink()
+
     errors = lint_repo(repo)
     joined = "\n".join(errors)
     assert "private file must not be tracked" in joined
     assert "absolute home path" in joined
+    assert "missing tracked reference path reference/.present" in joined
     assert "missing tracked reference path reference/.missing" in joined
     assert "duplicate backend" in joined
 
@@ -173,21 +177,26 @@ def test_lint_repo_clean_and_catches_violations(tmp_path: Path) -> None:
 def test_lint_shell_clean_and_catches_syntax_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert lint_shell(REPO_ROOT) == []
+    repo = tmp_path / "repo"
+    (repo / "shell/bash").mkdir(parents=True)
+    (repo / "shell/zsh").mkdir(parents=True)
+    (repo / "shell/bash/ok.bash").write_text("echo ok\n")
+    (repo / "shell/zsh/ok.zsh").write_text("print -r -- ok\n")
+    _init_git_repo(repo)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
 
-    # When zsh is absent, lint_shell must report skipped Zsh files loudly.
+    # Full repo shell check runs in `mise run shell`; here test loud zsh skip + syntax error.
     assert (
         lint_shell(
-            REPO_ROOT,
+            repo,
             executable_finder=lambda n: None if n == "zsh" else shutil.which(n),
         )
         == []
     )
     assert "SKIPPED zsh -n" in capsys.readouterr().err
 
-    repo = tmp_path / "repo"
-    (repo / "shell/bash").mkdir(parents=True)
     (repo / "shell/bash/broken.bash").write_text("if true; then\n")
+    subprocess.run(["git", "add", "shell/bash/broken.bash"], cwd=repo, check=True)
     errors = lint_shell(repo)
     assert any("broken.bash" in err for err in errors)
 
@@ -196,9 +205,7 @@ def test_scan_secrets_clean_and_catches_tracked_only(tmp_path: Path) -> None:
     if shutil.which("gitleaks") is None:
         pytest.skip("gitleaks not installed")
 
-    rc, output = scan_secrets(REPO_ROOT)
-    assert rc == 0, output
-
+    # Full repo secret scan runs in `mise run secrets`; here test tracked vs untracked behavior.
     repo = tmp_path / "repo"
     repo.mkdir()
     _init_git_repo(repo)

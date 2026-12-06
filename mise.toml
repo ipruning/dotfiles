@@ -33,6 +33,7 @@ zizmor = "1.33.1"
 # mise sets VIRTUAL_ENV only once .venv exists. Python tasks call that
 # interpreter directly because mise inserts its PATH entries where the shims
 # directory sits, which can be after /usr/bin (Omarchy's login PATH does this).
+PYTHONDONTWRITEBYTECODE = "1"
 _.python.venv = { path = ".venv" }
 
 [tasks.diff]
@@ -86,6 +87,10 @@ run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.generate "$@"'
 [tasks.inventory]
 description = "Preview or snapshot installed host software into inventory/<host>/"
 run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.host inventory "$@"'
+
+[tasks.rollout]
+description = "Inspect or pull and verify dotfiles across all configured remote hosts"
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.host rollout "$@"'
 
 [tasks.zsh-profile]
 description = "Profile Zsh startup time"

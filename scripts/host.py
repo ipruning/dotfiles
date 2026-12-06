@@ -1,28 +1,50 @@
-"""Host utilities: Linux Lite bootstrap and per-host software inventory snapshots."""
+"""Host utilities: Linux Lite bootstrap, inventory snapshots, and multi-host rollout."""
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from .common import (
     REPO_ROOT,
     HostPolicyError,
     atomic_write_bytes,
+    git_includes_private,
     require_mutation_allowed,
 )
 
 BASH_START = "# >>> dotfiles linux-lite >>>"
 BASH_END = "# <<< dotfiles linux-lite <<<"
+# Match ONLY top-level (column 0) distro non-interactive early-return guards.
 _EARLY_RETURN_RE = re.compile(
-    r"(?m)^[ \t]*(?:case[ \t]+\$-[ \t]+in|\[[ \t]+-z[ \t]+\"\$PS1\"[ \t]+\]|\[\[[ \t]+\$-[ \t]+!=[ \t]+\*i\*[ \t]+\]\])"
+    r"(?m)^(?:case[ \t]+\$-[ \t]+in\b[\s\S]*?\breturn\b[\s\S]*?\besac"
+    r"|\[[ \t]+-z[ \t]+\"\$PS1\"[ \t]+\][ \t]*&&[ \t]*return\b"
+    r"|\[\[[ \t]+\$-[ \t]+!=[ \t]+\*i\*[ \t]+\]\][ \t]*&&[ \t]*return\b)"
 )
 _GH_EXT_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+
+@dataclass(frozen=True)
+class RemoteHost:
+    alias: str
+    repo_dir: str
+    audit_only: bool = False
+
+
+DEFAULT_ROLLOUT_HOSTS: tuple[RemoteHost, ...] = (
+    RemoteHost("hetzner-hio1-ccx23", "$HOME/dotfiles"),
+    RemoteHost("hetzner-hel1-ex63", "$HOME/dotfiles"),
+    RemoteHost("mac-mini", "$HOME/dotfiles"),
+    RemoteHost("ser9pro", "$HOME/dotfiles", audit_only=True),
+)
 
 
 def _upsert_managed_block(existing: str, block: str) -> str:
@@ -32,8 +54,8 @@ def _upsert_managed_block(existing: str, block: str) -> str:
     )
     cleaned = pattern.sub("", existing)
 
-    # Place before distro non-interactive early-return guards so non-interactive
-    # Bash shells still get ~/.local/bin and mise shims.
+    # Place before top-level distro non-interactive early-return guards so
+    # non-interactive Bash shells still get ~/.local/bin and mise shims.
     if guard := _EARLY_RETURN_RE.search(cleaned):
         before = cleaned[: guard.start()]
         after = cleaned[guard.start() :]
@@ -46,34 +68,6 @@ def _upsert_managed_block(existing: str, block: str) -> str:
         cleaned += "\n"
     prefix = "\n" if cleaned and not cleaned.endswith("\n\n") else ""
     return f"{cleaned}{prefix}{block}"
-
-
-def _git_includes_private(gitconfig: Path) -> tuple[bool, str | None]:
-    if not gitconfig.exists():
-        return False, None
-    completed = subprocess.run(
-        [
-            "git",
-            "config",
-            "--file",
-            str(gitconfig),
-            "--get-all",
-            "include.path",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if completed.returncode == 1:
-        return False, None
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout).strip()
-        return (
-            False,
-            f"invalid Git config {gitconfig}: {detail or completed.returncode}",
-        )
-    values = {line.strip() for line in completed.stdout.splitlines() if line.strip()}
-    return "~/.private.gitconfig" in values, None
 
 
 def setup_linux_lite(
@@ -97,7 +91,7 @@ def setup_linux_lite(
     updated_bash = _upsert_managed_block(existing_bash, desired_block)
     need_bash_write = updated_bash != existing_bash
 
-    has_include, git_error = _git_includes_private(gitconfig)
+    has_include, git_error = git_includes_private(gitconfig, home)
     if git_error:
         return 1, [f"ERROR   {git_error}"]
     need_git_write = not has_include
@@ -253,9 +247,115 @@ def snapshot_inventory(
     return 0, messages
 
 
+def _local_head(repo_root: Path) -> str:
+    r = subprocess.run(
+        [
+            "git",
+            "--no-optional-locks",
+            "-C",
+            str(repo_root),
+            "rev-parse",
+            "--short=8",
+            "HEAD",
+        ],
+        check=False,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    return r.stdout.strip() if r.returncode == 0 else "unknown"
+
+
+def _rollout_one(host: RemoteHost, local_head: str, *, apply: bool) -> tuple[bool, str]:
+    path_export = (
+        'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:'
+        '/opt/homebrew/bin:/usr/local/bin:$PATH"'
+    )
+    if not apply:
+        remote_script = (
+            f"set -e; {path_export}; cd {host.repo_dir}; "
+            "head=$(git --no-optional-locks rev-parse --short=8 HEAD); "
+            'dirty=$(git --no-optional-locks status --porcelain | wc -l | tr -d " "); '
+            "diff_out=$(mise run -q diff); "
+            'diff_lines=$(printf "%s\\n" "$diff_out" | grep -cvE "^(\\[diff\\]|No drift\\.|$)" || true); '
+            'printf "%s dirty=%s drift=%s\\n" "$head" "$dirty" "$diff_lines"'
+        )
+    else:
+        gen_step = (
+            ""
+            if host.audit_only
+            else "mise run -q generate -- --offline --apply >/dev/null; "
+        )
+        remote_script = (
+            f"set -e; {path_export}; cd {host.repo_dir}; "
+            "git pull --ff-only -q; "
+            "mise exec -- uv sync --locked >/dev/null; "
+            f"{gen_step}"
+            "mise exec -- prek install --hook-type pre-commit --hook-type pre-push >/dev/null; "
+            "mise run -q check >/dev/null; "
+            "mise run -q verify >/dev/null; "
+            "head=$(git --no-optional-locks rev-parse --short=8 HEAD); "
+            "diff_out=$(mise run -q diff); "
+            'diff_lines=$(printf "%s\\n" "$diff_out" | grep -cvE "^(\\[diff\\]|No drift\\.|$)" || true); '
+            'printf "%s drift=%s verified\\n" "$head" "$diff_lines"'
+        )
+    try:
+        r = subprocess.run(
+            [
+                "ssh",
+                "-n",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=15",
+                host.alias,
+                f"bash -lc {shlex.quote(remote_script)}",
+            ],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=180 if apply else 30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return False, f"ERROR   {host.alias}: {error}"
+    if r.returncode != 0:
+        detail = (r.stderr or r.stdout).strip().splitlines()
+        msg = detail[-1] if detail else f"ssh exited {r.returncode}"
+        return False, f"ERROR   {host.alias}: {msg}"
+    summary = (r.stdout.strip().splitlines() or [""])[-1]
+    remote_head = summary.split(maxsplit=1)[0] if summary else ""
+    status = "OK" if remote_head == local_head else "BEHIND"
+    mode = "audit-only" if host.audit_only else "managed"
+    return True, f"{status:7s} {host.alias} ({mode}): {summary} (local={local_head})"
+
+
+def rollout_hosts(
+    repo_root: Path,
+    *,
+    apply: bool = False,
+    host_filter: tuple[str, ...] = (),
+    hosts: tuple[RemoteHost, ...] = DEFAULT_ROLLOUT_HOSTS,
+) -> tuple[int, list[str]]:
+    """Inspect or pull + verify dotfiles in parallel across all remote hosts."""
+    selected = (
+        tuple(h for h in hosts if h.alias in host_filter) if host_filter else hosts
+    )
+    if not selected:
+        return 1, [f"ERROR   no matching rollout hosts for {', '.join(host_filter)}"]
+    local_head = _local_head(repo_root)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(selected)) as pool:
+        results = list(
+            pool.map(lambda h: _rollout_one(h, local_head, apply=apply), selected)
+        )
+    ok = all(passed for passed, _ in results)
+    return (0 if ok else 1), [line for _, line in results]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Host bootstrap and inventory snapshots."
+        description="Host bootstrap, inventory snapshots, and multi-host rollout."
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -270,14 +370,33 @@ def main(argv: list[str] | None = None) -> int:
     p_inv.add_argument("--host", help="Override host snapshot directory name.")
     p_inv.add_argument("--apply", action="store_true", help="Write snapshot files.")
 
+    p_roll = sub.add_parser(
+        "rollout", help="Inspect or pull + verify dotfiles across remote hosts."
+    )
+    p_roll.add_argument(
+        "--apply",
+        action="store_true",
+        help="Pull, refresh generated/hooks, and verify.",
+    )
+    p_roll.add_argument(
+        "--host",
+        action="append",
+        default=[],
+        help="Limit to specific SSH host alias (repeatable).",
+    )
+
     args = parser.parse_args(argv)
     home = Path.home()
     try:
         if args.command == "setup-linux-lite":
             rc, lines = setup_linux_lite(REPO_ROOT, home, apply=args.apply)
-        else:
+        elif args.command == "inventory":
             rc, lines = snapshot_inventory(
                 REPO_ROOT, home, host=args.host, apply=args.apply
+            )
+        else:
+            rc, lines = rollout_hosts(
+                REPO_ROOT, apply=args.apply, host_filter=tuple(args.host)
             )
         for line in lines:
             print(line, file=sys.stderr if line.startswith("ERROR") else sys.stdout)
