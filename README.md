@@ -142,7 +142,7 @@ Starship, Atuin (which owns `Ctrl-R`), and Zoxide (`j`). It provides `..`,
 `...`, and a path-segment `Ctrl-W`. It does not create an identity, install
 tools, clone private repositories, sync Skillshare, or expose `commands/`.
 
-The Linux Lite profile checks Git, mise, Herdr, Atuin, and btop configuration,
+The Linux Lite profile checks Git, mise, Herdr, Rex, Amp, Atuin, and btop configuration,
 and reports missing optional capabilities as warnings (`--strict` makes them
 failures).
 
