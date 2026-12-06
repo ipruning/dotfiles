@@ -95,6 +95,15 @@ class CliError(Exception):
     pass
 
 
+class CommandTimeoutError(CliError):
+    pass
+
+
+PROBE_TIMEOUT_SECONDS = (
+    float(os.getenv("CURSORUIVIEW_WATCHDOG_PROBE_TIMEOUT", "4")) if TEST_ROOT else 4.0
+)
+
+
 @dataclass(frozen=True)
 class ServiceSnapshot:
     running: bool
@@ -140,7 +149,9 @@ def run_command(
             check=False,
             timeout=timeout,
         )
-    except (OSError, subprocess.TimeoutExpired) as error:
+    except subprocess.TimeoutExpired as error:
+        raise CommandTimeoutError(f"could not run {command[0]}: {error}") from error
+    except OSError as error:
         raise CliError(f"could not run {command[0]}: {error}") from error
 
 
@@ -230,6 +241,9 @@ def launch_agent_payload(python_bin: Path, auto_recycle: bool) -> dict[str, Any]
     return {
         "Label": LABEL,
         "ProgramArguments": arguments,
+        "EnvironmentVariables": {
+            "CURSORUIVIEW_WATCHDOG_QUIET_HEALTHY": "1",
+        },
         "RunAtLoad": True,
         "StartInterval": CHECK_INTERVAL_SECONDS,
         "ProcessType": "Background",
@@ -428,8 +442,11 @@ def inspect_service() -> ServiceSnapshot:
 def probe_responsiveness(pid: int) -> tuple[str, str]:
     try:
         result = run_command(
-            [OSASCRIPT_BIN, "-e", RESPONSIVENESS_SCRIPT, str(pid)], timeout=4
+            [OSASCRIPT_BIN, "-e", RESPONSIVENESS_SCRIPT, str(pid)],
+            timeout=PROBE_TIMEOUT_SECONDS,
         )
+    except CommandTimeoutError as error:
+        return "timeout", str(error)
     except CliError as error:
         return "error", str(error)
     if result.returncode != 0:
@@ -581,51 +598,73 @@ def run_mode(apply: bool, output_json: bool) -> int:
             "early_high": early_high,
             "required_unresponsive_samples": REQUIRED_UNRESPONSIVE_SAMPLES,
         }
+        quiet_healthy = os.getenv("CURSORUIVIEW_WATCHDOG_QUIET_HEALTHY") == "1"
         if not snapshot.running:
-            state.update({
-                "last_check_at": utc_now(),
-                "last_result": "not-running",
-                "last_probe_result": "not-running",
-                "last_probe_error": "",
-                "unresponsive_pid": None,
-                "unresponsive_streak": 0,
-            })
-            save_state(state)
-            emit(
-                {
-                    **base,
-                    "responsiveness": "not-running",
-                    "probe_error": "",
-                    "unresponsive_streak": 0,
-                    "result": "not-running",
-                },
-                output_json,
+            unchanged = (
+                STATE_FILE.is_file()
+                and state.get("last_result") == "not-running"
+                and state.get("last_probe_result") == "not-running"
+                and state.get("last_probe_error", "") == ""
+                and state.get("unresponsive_pid") is None
+                and state.get("unresponsive_streak", 0) == 0
             )
+            if not unchanged:
+                state.update({
+                    "last_check_at": utc_now(),
+                    "last_result": "not-running",
+                    "last_probe_result": "not-running",
+                    "last_probe_error": "",
+                    "unresponsive_pid": None,
+                    "unresponsive_streak": 0,
+                })
+                save_state(state)
+            if not quiet_healthy:
+                emit(
+                    {
+                        **base,
+                        "responsiveness": "not-running",
+                        "probe_error": "",
+                        "unresponsive_streak": 0,
+                        "result": "not-running",
+                    },
+                    output_json,
+                )
             return 0
 
         assert snapshot.pid is not None and snapshot.footprint_bytes is not None
         if not early_high:
-            state.update({
-                "last_check_at": utc_now(),
-                "last_error": "",
-                "last_result": "healthy",
-                "last_footprint_bytes": snapshot.footprint_bytes,
-                "last_probe_result": "not-probed",
-                "last_probe_error": "",
-                "unresponsive_pid": None,
-                "unresponsive_streak": 0,
-            })
-            save_state(state)
-            emit(
-                {
-                    **base,
-                    "responsiveness": responsiveness,
-                    "probe_error": probe_error,
-                    "unresponsive_streak": 0,
-                    "result": "healthy",
-                },
-                output_json,
+            unchanged = (
+                STATE_FILE.is_file()
+                and state.get("last_result") == "healthy"
+                and state.get("last_error", "") == ""
+                and state.get("last_probe_result") == "not-probed"
+                and state.get("last_probe_error", "") == ""
+                and state.get("unresponsive_pid") is None
+                and state.get("unresponsive_streak", 0) == 0
             )
+            if not unchanged:
+                state.update({
+                    "last_check_at": utc_now(),
+                    "last_error": "",
+                    "last_result": "healthy",
+                    "last_footprint_bytes": snapshot.footprint_bytes,
+                    "last_probe_result": "not-probed",
+                    "last_probe_error": "",
+                    "unresponsive_pid": None,
+                    "unresponsive_streak": 0,
+                })
+                save_state(state)
+            if not quiet_healthy:
+                emit(
+                    {
+                        **base,
+                        "responsiveness": responsiveness,
+                        "probe_error": probe_error,
+                        "unresponsive_streak": 0,
+                        "result": "healthy",
+                    },
+                    output_json,
+                )
             return 0
 
         unresponsive_streak = 0

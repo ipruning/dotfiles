@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -130,7 +132,7 @@ class MaxfilesLifecycleTest(unittest.TestCase):
 
     def cli(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [str(CLI), *args],
+            [sys.executable, str(CLI), *args],
             env=self.env,
             capture_output=True,
             text=True,
@@ -272,5 +274,43 @@ class MaxfilesLifecycleTest(unittest.TestCase):
         self.assertFalse(self.installed_bin.exists() or self.loaded())
 
 
+def _run_parallel() -> int:
+    started = time.monotonic()
+    tests = [
+        test
+        for group in unittest.defaultTestLoader.loadTestsFromTestCase(MaxfilesLifecycleTest)
+        for test in ([group] if isinstance(group, unittest.TestCase) else group)
+    ]
+
+    def run_one(test: unittest.TestCase) -> unittest.TestResult:
+        res = unittest.TestResult()
+        test.run(res)
+        return res
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(tests)) as pool:
+        results = list(pool.map(run_one, tests))
+    errors = [item for r in results for item in r.errors]
+    failures = [item for r in results for item in r.failures]
+    skipped = [item for r in results for item in r.skipped]
+    dots = "".join(
+        "E" if r.errors else "F" if r.failures else "s" if r.skipped else "."
+        for r in results
+    )
+    sys.stderr.write(f"{dots}\n")
+    for label, items in (("ERROR", errors), ("FAIL", failures)):
+        for test, trace in items:
+            sys.stderr.write(f"{'=' * 70}\n{label}: {test}\n{'-' * 70}\n{trace}\n")
+    elapsed = time.monotonic() - started
+    sys.stderr.write(f"{'-' * 70}\nRan {len(tests)} tests in {elapsed:.3f}s\n\n")
+    if errors or failures:
+        sys.stderr.write(f"FAILED (failures={len(failures)}, errors={len(errors)})\n")
+        return 1
+    suffix = f" (skipped={len(skipped)})" if skipped else ""
+    sys.stderr.write(f"OK{suffix}\n")
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        raise SystemExit(_run_parallel())
     unittest.main()

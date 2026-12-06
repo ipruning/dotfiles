@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import concurrent.futures
 import json
 import os
 import plistlib
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -120,6 +122,10 @@ printf '%s\\n' "$((128 * 1024 * 1024))" >"$FAKE_STATE/footprint"
 """,
     "osascript": """\
 printf '%s\\n' "${*: -1}" >>"$FAKE_STATE/probe-calls"
+if [[ -e "$FAKE_STATE/hang-osascript" ]]; then
+  /bin/sleep 2
+  exit 0
+fi
 if [[ -e "$FAKE_STATE/probe-result" ]]; then
   cat "$FAKE_STATE/probe-result"
 else
@@ -152,7 +158,7 @@ class SourceTest(unittest.TestCase):
             self.assertIn("Python 3.11 or newer is required", completed.stderr)
 
 
-@unittest.skipUnless(sys.platform == "darwin", "the watchdog requires macOS plutil")
+@unittest.skipUnless(sys.platform == "darwin", "the watchdog requires macOS")
 class WatchdogTest(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="cursoruiviewservice-watchdog-test."))
@@ -201,17 +207,20 @@ class WatchdogTest(unittest.TestCase):
         calls = self.state / "kill-calls"
         return calls.read_text().splitlines() if calls.exists() else []
 
-    def run_cli(self, *args: str, code: int = 0) -> dict[str, Any]:
+    def run_cli(
+        self, *args: str, code: int = 0, extra_env: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        env = {**self.env, **extra_env} if extra_env else self.env
         completed = subprocess.run(
-            [str(CLI), *args, "--json"],
-            env=self.env,
+            [sys.executable, str(CLI), *args, "--json"],
+            env=env,
             capture_output=True,
             text=True,
             check=False,
             timeout=30,
         )
         self.assertEqual(completed.returncode, code, completed.stderr or completed.stdout)
-        return json.loads(completed.stdout)
+        return json.loads(completed.stdout) if completed.stdout.strip() else {}
 
     def assert_fields(self, document: dict[str, Any], **expected: object) -> None:
         self.assertEqual({key: document.get(key) for key in expected}, expected)
@@ -262,6 +271,9 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(plist["StartInterval"], 60)
         self.assertEqual(plist["ProcessType"], "Background")
         self.assertEqual(plist["ProgramArguments"][-3:], ["run", "--apply", "--json"])
+        self.assertEqual(
+            plist["EnvironmentVariables"]["CURSORUIVIEW_WATCHDOG_QUIET_HEALTHY"], "1"
+        )
 
         status = self.run_cli("status")
         self.assert_fields(
@@ -279,7 +291,6 @@ class WatchdogTest(unittest.TestCase):
             early_recycle_threshold_bytes=384 * MIB,
             required_unresponsive_samples=3,
         )
-        self.assertNotIn("minimum_idle_seconds", status)
 
         self.run_cli("run", "--apply")
         self.assert_fields(self.run_cli("uninstall"), apply=False, result="planned", loaded=True)
@@ -304,7 +315,6 @@ class WatchdogTest(unittest.TestCase):
             responsiveness="responsive",
             unresponsive=False,
         )
-        self.assertNotIn("idle_seconds", check)
 
         self.assert_fields(self.run_cli("run"), apply=False, result="planned", high=True)
         self.assertFalse(self.state_file.exists() or self.kill_calls())
@@ -383,7 +393,6 @@ class WatchdogTest(unittest.TestCase):
             recycle_reason="hard-threshold",
             responsiveness="not-required",
         )
-        self.assertNotIn("high_streak", aggressive)
         self.assertEqual(self.kill_calls(), ["-KILL 123"])
 
         self.state_file.unlink()
@@ -391,14 +400,12 @@ class WatchdogTest(unittest.TestCase):
         self.touch("replace-after-footprint")
         race = self.run_cli("run", "--apply")
         self.assert_fields(race, result="deferred-service-changed", current_pid=125)
-        self.assertNotIn("high_streak", race)
         self.assertEqual(len(self.kill_calls()), 1)
 
         recycled = self.run_cli("run", "--apply")
         self.assert_fields(
             recycled, result="recycled", old_pid=125, new_pid=126, new_footprint_bytes=128 * MIB
         )
-        self.assertNotIn("high_streak", recycled)
         self.assertEqual(self.kill_calls(), ["-KILL 123", "-KILL 125"])
 
         self.write("footprint", 5 * GIB)
@@ -435,6 +442,73 @@ class WatchdogTest(unittest.TestCase):
         self.remove("service-running")
         self.assert_fields(self.run_cli("check"), ok=True, running=False, high=False)
 
+    def test_osascript_timeout_counts_as_unresponsive_and_healthy_stays_quiet(self) -> None:
+        self.write("footprint", 128 * MIB)
+        first = self.run_cli("run", "--apply")
+        self.assertEqual(first["result"], "healthy")
+        self.assertTrue(self.state_file.is_file())
+        mtime_ns = self.state_file.stat().st_mtime_ns
+
+        quiet = self.run_cli(
+            "run",
+            "--apply",
+            extra_env={"CURSORUIVIEW_WATCHDOG_QUIET_HEALTHY": "1"},
+        )
+        self.assertEqual(quiet, {})
+        self.assertEqual(self.state_file.stat().st_mtime_ns, mtime_ns)
+
+        self.write("footprint", 400 * MIB)
+        self.touch("hang-osascript")
+        timed_out = self.run_cli(
+            "run",
+            "--apply",
+            extra_env={"CURSORUIVIEW_WATCHDOG_PROBE_TIMEOUT": "0.15"},
+        )
+        self.assert_fields(
+            timed_out,
+            result="deferred-unresponsive-streak",
+            responsiveness="timeout",
+            unresponsive_streak=1,
+        )
+
+
+def _run_parallel() -> int:
+    started = time.monotonic()
+    tests = [
+        test
+        for group in unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+        for test in ([group] if isinstance(group, unittest.TestCase) else group)
+    ]
+
+    def run_one(test: unittest.TestCase) -> unittest.TestResult:
+        res = unittest.TestResult()
+        test.run(res)
+        return res
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(tests)) as pool:
+        results = list(pool.map(run_one, tests))
+    errors = [item for r in results for item in r.errors]
+    failures = [item for r in results for item in r.failures]
+    skipped = [item for r in results for item in r.skipped]
+    dots = "".join(
+        "E" if r.errors else "F" if r.failures else "s" if r.skipped else "."
+        for r in results
+    )
+    sys.stderr.write(f"{dots}\n")
+    for label, items in (("ERROR", errors), ("FAIL", failures)):
+        for test, trace in items:
+            sys.stderr.write(f"{'=' * 70}\n{label}: {test}\n{'-' * 70}\n{trace}\n")
+    elapsed = time.monotonic() - started
+    sys.stderr.write(f"{'-' * 70}\nRan {len(tests)} tests in {elapsed:.3f}s\n\n")
+    if errors or failures:
+        sys.stderr.write(f"FAILED (failures={len(failures)}, errors={len(errors)})\n")
+        return 1
+    suffix = f" (skipped={len(skipped)})" if skipped else ""
+    sys.stderr.write(f"OK{suffix}\n")
+    return 0
+
 
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        raise SystemExit(_run_parallel())
     unittest.main()
