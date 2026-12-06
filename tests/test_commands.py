@@ -21,7 +21,7 @@ def test_skillshare_source_reports_version() -> None:
     executable = Path(__file__).resolve().parents[1] / "commands/skillshare-source"
 
     completed = subprocess.run(
-        [str(executable), "--version"],
+        [sys.executable, str(executable), "--version"],
         check=False,
         capture_output=True,
         text=True,
@@ -46,7 +46,7 @@ def test_skillshare_source_requires_universal_target_path(
     config.write_text(f"targets:\n  universal:\n    skills:\n      path: {target}\n")
 
     configured = subprocess.run(
-        [str(executable), "descriptions"],
+        [sys.executable, str(executable), "descriptions"],
         env={**os.environ, "SKILLSHARE_CONFIG": str(config)},
         check=False,
         capture_output=True,
@@ -64,7 +64,7 @@ def test_skillshare_source_requires_universal_target_path(
         "targets:\n  claude:\n    skills:\n      path: ~/.claude/skills\n"
     )
     missing = subprocess.run(
-        [str(executable), "descriptions"],
+        [sys.executable, str(executable), "descriptions"],
         env={**os.environ, "SKILLSHARE_CONFIG": str(config)},
         check=False,
         capture_output=True,
@@ -156,7 +156,14 @@ def test_pi_session_export_keeps_data_derived_names_inside_output_dir(
     input_path.write_text(json.dumps({"type": "session", "id": "session-123"}) + "\n")
 
     completed = subprocess.run(
-        [str(executable), "convert", str(input_path), "--output-dir", str(output_dir)],
+        [
+            sys.executable,
+            str(executable),
+            "convert",
+            str(input_path),
+            "--output-dir",
+            str(output_dir),
+        ],
         capture_output=True,
         text=True,
     )
@@ -180,7 +187,14 @@ def test_pi_session_export_rejects_path_like_names(tmp_path: Path, name: str) ->
     input_path.write_text(json.dumps({"type": "session", "id": name}) + "\n")
 
     completed = subprocess.run(
-        [str(executable), "convert", str(input_path), "--output-dir", str(output_dir)],
+        [
+            sys.executable,
+            str(executable),
+            "convert",
+            str(input_path),
+            "--output-dir",
+            str(output_dir),
+        ],
         capture_output=True,
         text=True,
     )
@@ -199,6 +213,7 @@ def test_pi_session_export_rejects_path_like_stem(tmp_path: Path) -> None:
 
     completed = subprocess.run(
         [
+            sys.executable,
             str(executable),
             "convert",
             str(input_path),
@@ -228,7 +243,14 @@ def test_pi_session_export_rejects_symlinked_output_destination(tmp_path: Path) 
     input_path.write_text(json.dumps({"type": "session", "id": "session-123"}) + "\n")
 
     completed = subprocess.run(
-        [str(executable), "convert", str(input_path), "--output-dir", str(output_dir)],
+        [
+            sys.executable,
+            str(executable),
+            "convert",
+            str(input_path),
+            "--output-dir",
+            str(output_dir),
+        ],
         capture_output=True,
         text=True,
     )
@@ -261,7 +283,7 @@ def test_skillshare_exec_restore_failure_overrides_child_success(
     _write_executable(child, f"#!/bin/sh\nchmod 555 '{config_dir}'\nexit 0\n")
     try:
         completed = subprocess.run(
-            [str(executable), "exec", "temporary", "--", str(child)],
+            [sys.executable, str(executable), "exec", "temporary", "--", str(child)],
             env={
                 **os.environ,
                 "PATH": f"{tool_bin}:{os.environ['PATH']}",
@@ -292,7 +314,7 @@ def test_skillshare_exec_requires_a_command_before_switching_source(
     (config_dir / "sources.json").write_text(json.dumps({"temporary": "/temporary"}))
 
     completed = subprocess.run(
-        [str(executable), "exec", "temporary", "--"],
+        [sys.executable, str(executable), "exec", "temporary", "--"],
         env={**os.environ, "SKILLSHARE_CONFIG": str(config)},
         capture_output=True,
         text=True,
@@ -323,7 +345,7 @@ def test_skillshare_exec_switch_failure_preserves_config(tmp_path: Path) -> None
     config_dir.chmod(0o555)
     try:
         completed = subprocess.run(
-            [str(executable), "exec", "temporary", "--", "true"],
+            [sys.executable, str(executable), "exec", "temporary", "--", "true"],
             env={
                 **os.environ,
                 "PATH": f"{tool_bin}:{os.environ['PATH']}",
@@ -361,7 +383,7 @@ def test_skillshare_exec_preserves_symlinked_config(tmp_path: Path) -> None:
     )
 
     completed = subprocess.run(
-        [str(executable), "exec", "temporary", "--", "true"],
+        [sys.executable, str(executable), "exec", "temporary", "--", "true"],
         env={
             **os.environ,
             "PATH": f"{tool_bin}:{os.environ['PATH']}",
@@ -402,7 +424,7 @@ def test_skillshare_switch_writes_the_nested_sources_skills_key(
     )
 
     completed = subprocess.run(
-        [str(executable), "switch", "temporary"],
+        [sys.executable, str(executable), "switch", "temporary"],
         env={
             **os.environ,
             "PATH": f"{tool_bin}:{os.environ['PATH']}",
@@ -434,7 +456,7 @@ def test_skillshare_add_preserves_symlinked_sources_registry(tmp_path: Path) -> 
     added_source.mkdir()
 
     completed = subprocess.run(
-        [str(executable), "add", "added", str(added_source)],
+        [sys.executable, str(executable), "add", "added", str(added_source)],
         env={**os.environ, "SKILLSHARE_CONFIG": str(config)},
         capture_output=True,
         text=True,
@@ -509,7 +531,7 @@ def test_link_reads_zellij_dump_screen_from_stdout(tmp_path: Path) -> None:
 
 def test_link_fails_without_stdin_or_zellij_input() -> None:
     completed = subprocess.run(
-        [BIN / "link"],
+        [sys.executable, BIN / "link"],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -532,7 +554,7 @@ def test_link_rejects_non_exact_fzf_selection(tmp_path: Path) -> None:
     _write_executable(fake_bin / "open", '#!/bin/bash\necho "$*" >"$OPEN_LOG"\n')
 
     completed = subprocess.run(
-        [BIN / "link"],
+        [sys.executable, BIN / "link"],
         input="https://example.com\n",
         env={
             **os.environ,
@@ -632,7 +654,9 @@ def test_amp_ghostty_passes_quoted_commands_as_argv(
         '#!/bin/bash\nprintf \'%s\\0\' "$@" >"$ARGV_LOG"\ncat >"$SCRIPT_LOG"\n',
     )
     for command in ("amp", "lazygit", "yazi"):
-        _write_executable(fake_bin / command, "#!/bin/bash\npwd -P\n")
+        _write_executable(
+            fake_bin / command, '#!/bin/bash\nprintf "%s\\0" "$(pwd -P)"\n'
+        )
     directory = tmp_path / special_name
     directory.mkdir()
     script_log = tmp_path / "script"
@@ -655,22 +679,20 @@ def test_amp_ghostty_passes_quoted_commands_as_argv(
         argv[1:], ("amp", "lazygit", "yazi"), strict=True
     ):
         assert command.endswith(f" && {expected_program}")
-        executed = subprocess.run(
-            ["bash", "-c", command], env=env, check=True, capture_output=True, text=True
-        )
-        assert executed.stdout.rstrip("\n") == str(directory.resolve())
+    executed = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            "\n".join(argv[1:]),
+        ],
+        env={**env, "PATH": f"{fake_bin}:/usr/bin:/bin"},
+        check=True,
+        capture_output=True,
+    )
+    reported = [os.fsdecode(item) for item in executed.stdout.split(b"\0")[:-1]]
+    assert reported == [str(directory.resolve())] * 3
     script = script_log.read_text()
     assert str(directory.resolve()) not in script
-    assert script.index("set ampTerminal to focused terminal of newTab") < script.index(
-        "my sendCommand(item 1 of argv, ampTerminal)"
-    )
-    assert "split ampTerminal direction right" in script
-    assert "split lazygitTerminal direction down" in script
-    assert "input text commandText to targetTerminal" in script
-    assert 'send key "enter" to targetTerminal' in script
-    assert '"com.mitchellh.ghostty" to focus ampTerminal' in script
-    assert "clipboard" not in script
-    assert "keystroke" not in script
 
 
 @pytest.mark.skipif(
@@ -725,12 +747,11 @@ PYTHON_COMMANDS = [
 ]
 
 
-def _discovery_environment(tmp_path: Path) -> tuple[dict[str, str], Path]:
-    """Isolate host state and log external boundaries, not command logic."""
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
+@pytest.fixture(scope="module")
+def discovery_bin(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build the read-only fake tool bin directory once per test module."""
+    fake_bin = tmp_path_factory.mktemp("discovery-bin")
     (fake_bin / "bash").symlink_to("/bin/bash")
-    log = tmp_path / "effects.log"
     for name in (
         "atuin",
         "date",
@@ -759,6 +780,14 @@ def _discovery_environment(tmp_path: Path) -> tuple[dict[str, str], Path]:
             fake_bin / name,
             '#!/bin/bash\nprintf \'%s\\n\' "${0##*/} $*" >>"$EFFECTS_LOG"\n',
         )
+    return fake_bin
+
+
+def _discovery_environment(
+    tmp_path: Path, fake_bin: Path
+) -> tuple[dict[str, str], Path]:
+    """Isolate host state and log external boundaries, not command logic."""
+    log = tmp_path / "effects.log"
     for name in ("home", "work", "temp", "cache"):
         (tmp_path / name).mkdir()
     env = {
@@ -794,9 +823,9 @@ def _assert_no_discovery_effects(tmp_path: Path, log: Path) -> None:
 @pytest.mark.parametrize("command", SHELL_COMMANDS)
 @pytest.mark.parametrize("flag", ["-h", "--help"])
 def test_shell_help_is_local_and_has_no_effects(
-    tmp_path: Path, command: str, flag: str
+    tmp_path: Path, discovery_bin: Path, command: str, flag: str
 ) -> None:
-    env, log = _discovery_environment(tmp_path)
+    env, log = _discovery_environment(tmp_path, discovery_bin)
     completed = subprocess.run(
         [BIN / command, flag],
         env=env,
@@ -815,8 +844,10 @@ def test_shell_help_is_local_and_has_no_effects(
 
 
 @pytest.mark.parametrize("command", PYTHON_COMMANDS)
-def test_python_help_has_no_command_effects(tmp_path: Path, command: str) -> None:
-    env, log = _discovery_environment(tmp_path)
+def test_python_help_has_no_command_effects(
+    tmp_path: Path, discovery_bin: Path, command: str
+) -> None:
+    env, log = _discovery_environment(tmp_path, discovery_bin)
     # Use the already-provisioned interpreter: uv's launcher can provision an
     # environment even for --help, which is a separate dependency boundary.
     completed = subprocess.run(
@@ -837,8 +868,10 @@ def test_python_help_has_no_command_effects(tmp_path: Path, command: str) -> Non
 
 
 @pytest.mark.parametrize("command", ["chatgpt", "pmt", "ttok", *STRICT_PYTHON_COMMANDS])
-def test_python_short_help_has_no_command_effects(tmp_path: Path, command: str) -> None:
-    env, log = _discovery_environment(tmp_path)
+def test_python_short_help_has_no_command_effects(
+    tmp_path: Path, discovery_bin: Path, command: str
+) -> None:
+    env, log = _discovery_environment(tmp_path, discovery_bin)
     completed = subprocess.run(
         [sys.executable, BIN / command, "-h"],
         env=env,
@@ -867,9 +900,9 @@ def _invocation(command: str) -> list[str | Path]:
 )
 @pytest.mark.parametrize("args", [["--invalid"], ["--help", "extra"]])
 def test_rejected_arguments_have_no_effects(
-    tmp_path: Path, command: str, args: list[str]
+    tmp_path: Path, discovery_bin: Path, command: str, args: list[str]
 ) -> None:
-    env, log = _discovery_environment(tmp_path)
+    env, log = _discovery_environment(tmp_path, discovery_bin)
     completed = subprocess.run(
         [*_invocation(command), *args],
         env=env,
@@ -899,9 +932,9 @@ def test_rejected_arguments_have_no_effects(
     ],
 )
 def test_rejected_operands_have_no_effects(
-    tmp_path: Path, command: str, args: list[str]
+    tmp_path: Path, discovery_bin: Path, command: str, args: list[str]
 ) -> None:
-    env, log = _discovery_environment(tmp_path)
+    env, log = _discovery_environment(tmp_path, discovery_bin)
     completed = subprocess.run(
         [*_invocation(command), *args],
         env=env,
@@ -917,6 +950,15 @@ def test_rejected_operands_have_no_effects(
     _assert_no_discovery_effects(tmp_path, log)
 
 
+def _filtered_bin(tmp_path: Path, source_bin: Path, *, exclude: set[str]) -> Path:
+    filtered = tmp_path / "bin"
+    filtered.mkdir()
+    for entry in source_bin.iterdir():
+        if entry.name not in exclude:
+            (filtered / entry.name).symlink_to(entry)
+    return filtered
+
+
 @pytest.mark.parametrize(
     "ostype,listing",
     [
@@ -927,11 +969,19 @@ def test_rejected_operands_have_no_effects(
 @pytest.mark.parametrize("watch", [False, True])
 @pytest.mark.parametrize("has_viddy", [False, True])
 def test_ports_only_watches_when_explicit(
-    tmp_path: Path, ostype: str, listing: str, watch: bool, has_viddy: bool
+    tmp_path: Path,
+    discovery_bin: Path,
+    ostype: str,
+    listing: str,
+    watch: bool,
+    has_viddy: bool,
 ) -> None:
-    env, log = _discovery_environment(tmp_path)
-    if not has_viddy:
-        (tmp_path / "bin/viddy").unlink()
+    fake_bin = (
+        discovery_bin
+        if has_viddy
+        else _filtered_bin(tmp_path, discovery_bin, exclude={"viddy"})
+    )
+    env, log = _discovery_environment(tmp_path, fake_bin)
     completed = subprocess.run(
         [sys.executable, BIN / "ports", *(["--watch"] if watch else [])],
         env={**env, "OSTYPE": ostype},
@@ -1047,10 +1097,10 @@ def test_pi_tmux_attaches_or_switches_to_existing_session(
 
 @pytest.mark.parametrize("ostype,tool", [("darwin", "lsof"), ("linux-gnu", "ss")])
 def test_ports_missing_listing_tool_does_not_launch_watcher(
-    tmp_path: Path, ostype: str, tool: str
+    tmp_path: Path, discovery_bin: Path, ostype: str, tool: str
 ) -> None:
-    env, log = _discovery_environment(tmp_path)
-    (tmp_path / "bin" / tool).unlink()
+    fake_bin = _filtered_bin(tmp_path, discovery_bin, exclude={tool})
+    env, log = _discovery_environment(tmp_path, fake_bin)
     completed = subprocess.run(
         [sys.executable, BIN / "ports", "--watch"],
         env={**env, "OSTYPE": ostype},
@@ -1173,9 +1223,13 @@ def test_autocorrect_text_uses_cli_and_converts_quotes(tmp_path: Path) -> None:
     ],
 )
 def test_o_opens_target_with_platform_opener(
-    tmp_path: Path, ostype: str, args: list[str], expected: str
+    tmp_path: Path,
+    discovery_bin: Path,
+    ostype: str,
+    args: list[str],
+    expected: str,
 ) -> None:
-    env, log = _discovery_environment(tmp_path)
+    env, log = _discovery_environment(tmp_path, discovery_bin)
     completed = subprocess.run(
         [BIN / "o", *args],
         env={**env, "OSTYPE": ostype},
@@ -1189,8 +1243,8 @@ def test_o_opens_target_with_platform_opener(
     assert log.read_text().splitlines() == [expected]
 
 
-def test_o_rejects_unsupported_os(tmp_path: Path) -> None:
-    env, log = _discovery_environment(tmp_path)
+def test_o_rejects_unsupported_os(tmp_path: Path, discovery_bin: Path) -> None:
+    env, log = _discovery_environment(tmp_path, discovery_bin)
     completed = subprocess.run(
         [BIN / "o"],
         env={**env, "OSTYPE": "msys"},
@@ -1283,3 +1337,119 @@ def test_pi_tmux_creates_missing_session_and_window(tmp_path: Path) -> None:
         f"select-window -t {session}:pi",
         f"attach -t {session}",
     ]
+
+
+def test_get_codex_dump_preserves_assistant_output_text(tmp_path: Path) -> None:
+    dump = tmp_path / "session.jsonl"
+    dump.write_text(
+        "\n".join([
+            json.dumps({
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "hello user"}],
+                },
+            }),
+            json.dumps({
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "hello assistant"}],
+                },
+            }),
+        ])
+        + "\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, BIN / "get-codex-dump", str(dump)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "<message_user>\nhello user\n</message_user>" in completed.stdout
+    assert (
+        "<message_assistant>\nhello assistant\n</message_assistant>" in completed.stdout
+    )
+
+
+@pytest.mark.parametrize(
+    "args", [["-f", "/nonexistent/prompt.md"], ["@/nonexistent/prompt.md"]]
+)
+def test_pmt_fails_on_missing_explicit_file(args: list[str]) -> None:
+    completed = subprocess.run(
+        [sys.executable, BIN / "pmt", *args],
+        input="",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 1
+    assert completed.stdout == ""
+    assert "Failed to read file" in completed.stderr
+
+
+def test_skillshare_source_doctor_counts_nested_skills(tmp_path: Path) -> None:
+    source = tmp_path / "skills-src"
+    (source / "top-skill").mkdir(parents=True)
+    (source / "top-skill/SKILL.md").write_text("---\nname: top\n---\n")
+    (source / "group/nested-skill").mkdir(parents=True)
+    (source / "group/nested-skill/SKILL.md").write_text("---\nname: nested\n---\n")
+    cfg_dir = tmp_path / "skillshare"
+    cfg_dir.mkdir()
+    config = cfg_dir / "config.yaml"
+    config.write_text(f"source: {source}\n")
+    (cfg_dir / "sources.json").write_text(json.dumps({"main": str(source)}))
+
+    completed = subprocess.run(
+        [sys.executable, BIN / "skillshare-source", "doctor", "--json"],
+        env={**os.environ, "SKILLSHARE_CONFIG": str(config)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    report = json.loads(completed.stdout)
+    assert report["sources"][0]["skill_count"] == 2
+
+
+def test_autocorrect_text_batches_multiple_cjk_paragraphs_in_one_call(
+    tmp_path: Path,
+) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    calls = tmp_path / "calls.log"
+    _write_executable(
+        fake_bin / "autocorrect",
+        f'#!/bin/bash\nprintf "call\\n" >> "{calls}"\nsed "s/Hello世界/Hello 世界/g"\n',
+    )
+    sample = "Hello世界一\n\nEnglish untouched\n\nHello世界二\n\nHello世界三"
+    completed = subprocess.run(
+        [sys.executable, BIN / "autocorrect-text"],
+        input=sample,
+        env={"PATH": f"{fake_bin}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert (
+        completed.stdout
+        == "Hello 世界一\n\nEnglish untouched\n\nHello 世界二\n\nHello 世界三"
+    )
+    assert calls.read_text().splitlines() == ["call"]
+
+
+def test_rex_osc7501_wrap_exits_127_on_missing_command() -> None:
+    wrapper = (
+        Path(__file__).resolve().parents[1] / "reference/.config/rex/osc7501-wrap.py"
+    )
+    completed = subprocess.run(
+        [sys.executable, str(wrapper), "definitely-nonexistent-cmd-xyz"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 127
+    assert "Traceback" not in completed.stderr

@@ -9,14 +9,14 @@ from scripts.restore import (
     plan_restore,
     render_restore,
 )
-from tests.conftest import REPO_ROOT, run_scripts_module
+from tests.conftest import REPO_ROOT, run_module_inprocess, run_scripts_module
 
 
 def test_restore_defaults_to_a_read_only_application_plan(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
 
-    completed = run_scripts_module("restore", home, "hushlogin", "--json")
+    completed = run_module_inprocess("restore", home, "hushlogin", "--json")
 
     assert completed.returncode == 0
     document = json.loads(completed.stdout)
@@ -55,11 +55,11 @@ def test_restore_apply_backs_up_live_file_and_links_reference(tmp_path: Path) ->
     live_path = home / ".hushlogin"
     live_path.write_text("host-specific\n")
 
-    preview = run_scripts_module("restore", home, "hushlogin", "--json")
+    preview = run_module_inprocess("restore", home, "hushlogin", "--json")
     assert preview.returncode == 0
     assert live_path.read_text() == "host-specific\n"
 
-    applied = run_scripts_module("restore", home, "hushlogin", "--apply", "--json")
+    applied = run_module_inprocess("restore", home, "hushlogin", "--apply", "--json")
 
     assert applied.returncode == 0
     document = json.loads(applied.stdout)
@@ -72,7 +72,7 @@ def test_restore_apply_backs_up_live_file_and_links_reference(tmp_path: Path) ->
     assert live_path.is_symlink()
     assert live_path.resolve() == REPO_ROOT / "reference/.hushlogin"
 
-    converged = run_scripts_module("restore", home, "hushlogin", "--json")
+    converged = run_module_inprocess("restore", home, "hushlogin", "--json")
     assert converged.returncode == 0
     assert json.loads(converged.stdout)["changes"] == []
 
@@ -151,8 +151,8 @@ def test_restore_rejects_invalid_scope_without_changing_home(tmp_path: Path) -> 
     home = tmp_path / "home"
     home.mkdir()
 
-    invalid = run_scripts_module("restore", home, "hushlogin", "--unknown")
-    unknown = run_scripts_module(
+    invalid = run_module_inprocess("restore", home, "hushlogin", "--unknown")
+    unknown = run_module_inprocess(
         "restore", home, "not-a-configured-application", "--apply", "--json"
     )
 

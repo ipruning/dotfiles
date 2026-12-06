@@ -130,11 +130,23 @@ if [ "$(uname)" != Darwin ]; then
   echo "skipped: service suites are macOS-only"
   exit 0
 fi
-python="${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python"
-"$python" services/macos-session-health/macos-session-health-notification-test.py
-"$python" services/macos-session-health/macos-session-health-test
-"$python" services/macos-maxfiles/macos-maxfiles-test
-"$python" services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog-test
+"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -c '
+import concurrent.futures, subprocess, sys
+suites = [
+    "services/macos-session-health/macos-session-health-notification-test.py",
+    "services/macos-session-health/macos-session-health-test",
+    "services/macos-maxfiles/macos-maxfiles-test",
+    "services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog-test",
+]
+with concurrent.futures.ThreadPoolExecutor(max_workers=len(suites)) as pool:
+    results = list(pool.map(lambda s: subprocess.run([sys.executable, s], capture_output=True, text=True), suites))
+for res in results:
+    if res.stdout:
+        sys.stdout.write(res.stdout)
+    if res.stderr:
+        sys.stderr.write(res.stderr)
+sys.exit(max((r.returncode for r in results), default=0))
+'
 """
 
 [tasks.typecheck]

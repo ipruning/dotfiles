@@ -4,23 +4,17 @@ import shlex
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
 from scripts.models import Status
-from scripts.process import run_process_group
 from scripts.update import (
     UpdateStep,
     execute_updates,
     plan_updates,
-    run_with_progress,
 )
-
-# These integration tests run alongside the other verify tasks. Give the helper
-# process time to spawn its child before testing the updater's timeout behavior.
-PROCESS_GROUP_TEST_TIMEOUT_SECONDS = 5
+from tests.conftest import run_module_inprocess
 
 
 def _fake_tool(
@@ -109,6 +103,7 @@ def _run_update(
     failure_output: bool = True,
     mise_inventory: str | None = None,
     herdr_env: str | None = None,
+    use_subprocess: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True)
@@ -126,26 +121,36 @@ def _run_update(
             failure_output=failure_output,
             mise_inventory=mise_inventory if name == "mise" else None,
         )
-    environment = os.environ.copy()
-    environment.pop("HERDR_ENV", None)
-    if herdr_env is not None:
-        environment["HERDR_ENV"] = herdr_env
-    environment["HOME"] = str(home)
-    environment["PATH"] = os.pathsep.join((str(bin_dir), str(home / ".local/bin")))
     project = tmp_path / "project"
     source_root = Path(__file__).resolve().parents[1]
-    shutil.copytree(source_root / "scripts", project / "scripts")
     shutil.copytree(
         source_root / "reference/.config/mise", project / "reference/.config/mise"
     )
-    completed = subprocess.run(
-        [sys.executable, "-m", "scripts.update", *arguments],
-        cwd=project,
-        env=environment,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    path_value = os.pathsep.join((str(bin_dir), str(home / ".local/bin")))
+    if use_subprocess:
+        shutil.copytree(source_root / "scripts", project / "scripts")
+        environment = os.environ.copy()
+        environment.pop("HERDR_ENV", None)
+        if herdr_env is not None:
+            environment["HERDR_ENV"] = herdr_env
+        environment["HOME"] = str(home)
+        environment["PATH"] = path_value
+        completed = subprocess.run(
+            [sys.executable, "-m", "scripts.update", *arguments],
+            cwd=project,
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        completed = run_module_inprocess(
+            "update",
+            home,
+            *arguments,
+            env_updates={"PATH": path_value, "HERDR_ENV": herdr_env},
+            repo_root=project,
+        )
     return completed, log_path
 
 
@@ -644,7 +649,7 @@ def test_update_preview_human_output_points_to_apply(tmp_path: Path) -> None:
 
 
 def test_update_human_output_announces_commands_before_summary(tmp_path: Path) -> None:
-    completed, _log_path = _run_update(tmp_path, "--apply")
+    completed, _log_path = _run_update(tmp_path, "--apply", use_subprocess=True)
 
     assert completed.returncode == 0
     assert completed.stdout.splitlines()[0].startswith("RUN brew.metadata: cd -- ")
@@ -686,69 +691,45 @@ def test_update_streams_progress_to_stderr(
     assert "[amp] DONE exit=0" in output.err
 
 
-def test_update_progress_timeout_kills_the_process_group(tmp_path: Path) -> None:
-    child_pid_path = tmp_path / "child.pid"
-    tool_path = tmp_path / "timeout-tool"
-    tool_path.write_text(
-        "#!/bin/sh\n"
-        "/bin/sleep 30 &\n"
-        f"printf '%s\\n' $! > {shlex.quote(str(child_pid_path))}\n"
-        "wait\n"
+def test_update_timeout_records_failure_tail_and_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    log_path = tmp_path / "invocations.log"
+    _fake_tool(bin_dir, "amp", log_path)
+    _fake_tool(bin_dir, "tigris", log_path)
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run_process_group(command, **_kwargs):
+        calls.append(tuple(command))
+        if Path(command[0]).name == "amp":
+            raise subprocess.TimeoutExpired(
+                command, 300, output="partial out\n", stderr="partial err\n"
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("scripts.update.run_process_group", fake_run_process_group)
+
+    report = execute_updates(
+        home,
+        executable_finder={
+            "amp": str(bin_dir / "amp"),
+            "tigris": str(bin_dir / "tigris"),
+        }.get,
+        capture_output=True,
     )
-    tool_path.chmod(0o755)
 
-    with pytest.raises(subprocess.TimeoutExpired):
-        run_with_progress(
-            UpdateStep(
-                "timeout",
-                "timeout",
-                (str(tool_path),),
-                PROCESS_GROUP_TEST_TIMEOUT_SECONDS,
-            ),
-            env=None,
-            progress_interval_seconds=1,
-        )
-
-    child_pid = int(child_pid_path.read_text())
-    deadline = time.monotonic() + 1
-    while True:
-        try:
-            os.kill(child_pid, 0)
-        except ProcessLookupError:
-            break
-        if time.monotonic() >= deadline:
-            pytest.fail(f"child process {child_pid} survived the updater timeout")
-        time.sleep(0.01)
-
-
-def test_update_human_runner_timeout_kills_the_process_group(tmp_path: Path) -> None:
-    child_pid_path = tmp_path / "human-child.pid"
-    tool_path = tmp_path / "human-timeout-tool"
-    tool_path.write_text(
-        "#!/bin/sh\n"
-        "/bin/sleep 30 &\n"
-        f"printf '%s\\n' $! > {shlex.quote(str(child_pid_path))}\n"
-        "wait\n"
-    )
-    tool_path.chmod(0o755)
-
-    with pytest.raises(subprocess.TimeoutExpired):
-        run_process_group(
-            (str(tool_path),),
-            env=None,
-            timeout_seconds=PROCESS_GROUP_TEST_TIMEOUT_SECONDS,
-        )
-
-    child_pid = int(child_pid_path.read_text())
-    deadline = time.monotonic() + 1
-    while True:
-        try:
-            os.kill(child_pid, 0)
-        except ProcessLookupError:
-            break
-        if time.monotonic() >= deadline:
-            pytest.fail(f"child process {child_pid} survived the updater timeout")
-        time.sleep(0.01)
+    by_name = {result.step.name: result for result in report.results}
+    assert report.ok is False
+    assert by_name["amp"].status is Status.FAILED
+    assert by_name["amp"].reason == "timed out after 300s"
+    assert by_name["amp"].stdout_tail == "partial out\n"
+    assert by_name["amp"].stderr_tail == "partial err\n"
+    assert by_name["tigris"].status is Status.SUCCEEDED
+    assert len(calls) == 2
 
 
 def test_update_failure_is_contextual_and_does_not_hide_later_results(
@@ -1017,10 +998,10 @@ def _run_upgrade(
     locks_linked: bool = True,
     yazi_linked: bool | None = None,
     alternate_config: bool = False,
+    use_subprocess: bool = False,
 ):
     source_root = Path(__file__).resolve().parents[1]
     project = tmp_path / "project"
-    shutil.copytree(source_root / "scripts", project / "scripts")
     source = project / "reference/.config/mise/config.toml"
     source.parent.mkdir(parents=True)
     shutil.copy2(
@@ -1076,23 +1057,33 @@ def _run_upgrade(
             live_packages.symlink_to(packages)
         else:
             shutil.copy2(packages, live_packages)
-    env = os.environ.copy()
-    env.update(HOME=str(home), PATH=str(binary))
-    completed = subprocess.run(
-        [sys.executable, "-m", "scripts.upgrade_tools", *arguments],
-        cwd=project,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    if use_subprocess:
+        shutil.copytree(source_root / "scripts", project / "scripts")
+        env = os.environ.copy()
+        env.update(HOME=str(home), PATH=str(binary))
+        completed = subprocess.run(
+            [sys.executable, "-m", "scripts.upgrade_tools", *arguments],
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    else:
+        completed = run_module_inprocess(
+            "upgrade_tools",
+            home,
+            *arguments,
+            env_updates={"PATH": str(binary)},
+            repo_root=project,
+        )
     return completed, log
 
 
 def test_upgrade_tools_cli_previews_shared_scope_without_updating(
     tmp_path: Path,
 ) -> None:
-    completed, log = _run_upgrade(tmp_path, "--json")
+    completed, log = _run_upgrade(tmp_path, "--json", use_subprocess=True)
     assert completed.returncode == 0, completed.stderr
     document = json.loads(completed.stdout)
     assert document["operation"] == "upgrade-tools"
@@ -1173,15 +1164,13 @@ def test_upgrade_tools_audit_only_keeps_preview_read_only(tmp_path: Path) -> Non
     policy = home / ".config/dotfiles/policy.toml"
     policy.parent.mkdir(parents=True)
     policy.write_text('mode = "audit-only"\n')
-    env = os.environ.copy()
-    env.update(HOME=str(home), PATH=str(home / ".local/bin"))
-    completed = subprocess.run(
-        [sys.executable, "-m", "scripts.upgrade_tools", "--apply", "--json"],
-        cwd=tmp_path / "project",
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    completed = run_module_inprocess(
+        "upgrade_tools",
+        home,
+        "--apply",
+        "--json",
+        env_updates={"PATH": str(home / ".local/bin")},
+        repo_root=tmp_path / "project",
     )
     document = json.loads(completed.stdout)
     assert completed.returncode == 1
@@ -1198,22 +1187,20 @@ def test_upgrade_tools_text_mode_prints_failure_stderr(tmp_path: Path) -> None:
         f'{head}\nif [ "$1" = "lock" ]; then echo "HTTP 401 Bad credentials" >&2; exit 1; fi\n{body}'
     )
     mise_bin.chmod(0o755)
-    env = os.environ.copy()
-    env.update(HOME=str(tmp_path / "home"), PATH=str(tmp_path / "home/.local/bin"))
-    failed = subprocess.run(
-        [sys.executable, "-m", "scripts.upgrade_tools", "--apply"],
-        cwd=tmp_path / "project",
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    failed = run_module_inprocess(
+        "upgrade_tools",
+        tmp_path / "home",
+        "--apply",
+        env_updates={"PATH": str(tmp_path / "home/.local/bin")},
+        repo_root=tmp_path / "project",
     )
     assert failed.returncode == 1
     assert "HTTP 401 Bad credentials" in failed.stderr
+    assert "mise run verify" not in failed.stdout.splitlines()
 
 
-def test_upgrade_tools_resolves_dynamic_gh_token_when_unset(tmp_path: Path) -> None:
-    completed, _ = _run_upgrade(tmp_path, "--json")
+def test_upgrade_tools_resolves_dynamic_gh_token_only_for_mise(tmp_path: Path) -> None:
+    completed, _ = _run_upgrade(tmp_path, "--json", yazi_linked=True)
     assert completed.returncode == 0
     bin_dir = tmp_path / "home/.local/bin"
     gh_bin = bin_dir / "gh"
@@ -1223,29 +1210,34 @@ def test_upgrade_tools_resolves_dynamic_gh_token_when_unset(tmp_path: Path) -> N
         "exit 1\n"
     )
     gh_bin.chmod(0o755)
-    seen = tmp_path / "seen-token.txt"
+    seen_mise = tmp_path / "seen-mise-token.txt"
+    seen_ya = tmp_path / "seen-ya-token.txt"
     mise_bin = bin_dir / "mise"
     head, body = mise_bin.read_text().split("\n", 1)
     mise_bin.write_text(
-        f'{head}\nif [ "$1" = "lock" ]; then printf "%s" "$MISE_GITHUB_TOKEN" > "{seen}"; exit 0; fi\n{body}'
+        f'{head}\nif [ "$1" = "lock" ]; then printf "%s" "$MISE_GITHUB_TOKEN" > "{seen_mise}"; exit 0; fi\n{body}'
     )
     mise_bin.chmod(0o755)
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in {"MISE_GITHUB_TOKEN", "GH_TOKEN"}
-    }
-    env.update(HOME=str(tmp_path / "home"), PATH=str(bin_dir))
-    result = subprocess.run(
-        [sys.executable, "-m", "scripts.upgrade_tools", "--apply", "--json"],
-        cwd=tmp_path / "project",
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    ya_bin = bin_dir / "ya"
+    ya_bin.write_text(
+        f'#!/bin/sh\nprintf "%s" "$MISE_GITHUB_TOKEN" > "{seen_ya}"\nexit 0\n'
+    )
+    ya_bin.chmod(0o755)
+    result = run_module_inprocess(
+        "upgrade_tools",
+        tmp_path / "home",
+        "--apply",
+        "--json",
+        env_updates={
+            "PATH": str(bin_dir),
+            "MISE_GITHUB_TOKEN": None,
+            "GH_TOKEN": None,
+        },
+        repo_root=tmp_path / "project",
     )
     assert result.returncode == 0, result.stderr
-    assert seen.read_text() == "dyn-alex-token"
+    assert seen_mise.read_text() == "dyn-alex-token"
+    assert seen_ya.read_text() == ""
 
 
 def test_failed_report_retry_preserves_quoted_arguments_cwd_and_input(
@@ -1311,15 +1303,13 @@ def test_update_cli_installs_locked_target_when_only_older_version_is_installed(
     )
     lock = tmp_path / "home/.config/mise/mise.lock"
     before = lock.read_bytes()
-    env = os.environ.copy()
-    env.update(HOME=str(tmp_path / "home"), PATH=str(binary.parent))
-    completed = subprocess.run(
-        [sys.executable, "-m", "scripts.update", "--apply", "--json"],
-        cwd=tmp_path / "project",
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    completed = run_module_inprocess(
+        "update",
+        tmp_path / "home",
+        "--apply",
+        "--json",
+        env_updates={"PATH": str(binary.parent)},
+        repo_root=tmp_path / "project",
     )
     assert completed.returncode == 0, completed.stderr
     document = json.loads(completed.stdout)
@@ -1448,19 +1438,16 @@ def test_update_cli_skips_package_owned_herdr_self_update(
     package.parent.mkdir(parents=True)
     native.rename(package)
     native.symlink_to(package)
-    env = os.environ.copy()
-    env.update(
-        HOME=str(tmp_path / "home"),
-        PATH=os.pathsep.join((str(tmp_path / "bin"), str(native.parent))),
-        HERDR_ENV="1",
-    )
-    completed = subprocess.run(
-        [sys.executable, "-m", "scripts.update", "--apply", "--json"],
-        cwd=tmp_path / "project",
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    completed = run_module_inprocess(
+        "update",
+        tmp_path / "home",
+        "--apply",
+        "--json",
+        env_updates={
+            "PATH": os.pathsep.join((str(tmp_path / "bin"), str(native.parent))),
+            "HERDR_ENV": "1",
+        },
+        repo_root=tmp_path / "project",
     )
     assert completed.returncode == 0, completed.stderr
     document = json.loads(completed.stdout)
@@ -1514,3 +1501,44 @@ def test_update_plans_and_runs_bun_global_when_manifest_exists(
         ("bun.global", Status.SUCCEEDED, 0),
     ]
     assert log_path.read_text().splitlines() == ["bun update -g"]
+
+
+def test_native_updater_skips_mise_owned_binary_under_symlinked_home(
+    tmp_path: Path,
+) -> None:
+    from scripts.update_native import resolve_native_step
+
+    real_home = tmp_path / "real-home"
+    real_home.mkdir()
+    home_link = tmp_path / "home-link"
+    home_link.symlink_to(real_home, target_is_directory=True)
+    mise_bin = real_home / ".local/share/mise/installs/herdr/1.0/herdr"
+    mise_bin.parent.mkdir(parents=True)
+    mise_bin.write_text("#!/bin/sh\nexit 0\n")
+    mise_bin.chmod(0o755)
+    local_bin = home_link / ".local/bin/herdr"
+    local_bin.parent.mkdir(parents=True)
+    local_bin.symlink_to(mise_bin)
+
+    step = UpdateStep("herdr", "herdr", ("herdr", "update"), 60)
+    _resolved_step, reason = resolve_native_step(
+        step, (".local/bin",), home_link, str(local_bin)
+    )
+
+    assert reason is not None
+    assert "package-manager owned" in reason
+
+
+def test_upgrade_tools_emits_no_next_when_nothing_is_planned(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    completed = run_module_inprocess(
+        "upgrade_tools",
+        home,
+        "--json",
+        env_updates={"PATH": str(tmp_path / "empty-bin")},
+        repo_root=tmp_path / "project",
+    )
+    assert completed.returncode == 0
+    document = json.loads(completed.stdout)
+    assert document["next"] == []

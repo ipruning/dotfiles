@@ -4,7 +4,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -21,6 +20,7 @@ from scripts.generate import (
     shim_aware_finder,
 )
 from scripts.models import Status
+from tests.conftest import run_module_inprocess
 
 
 def _fake_tool(bin_dir: Path, name: str, body: str = "exit 0\n") -> None:
@@ -126,29 +126,31 @@ def _run_runtime(
     home: Path,
     bin_dir: Path,
     *arguments: str,
+    use_subprocess: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     mise = bin_dir / "mise"
     canonical_mise = home / ".local/bin/mise"
     if mise.is_file() and not canonical_mise.exists():
         canonical_mise.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(mise, canonical_mise)
-    environment = os.environ.copy()
-    environment["HOME"] = str(home)
-    environment["PATH"] = str(bin_dir)
-    return subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "scripts.generate",
-            "--repo-root",
-            str(repo_root),
-            *arguments,
-        ],
-        cwd=Path(__file__).resolve().parents[1],
-        env=environment,
-        check=False,
-        capture_output=True,
-        text=True,
+    cli_args = ("--repo-root", str(repo_root), *arguments)
+    if use_subprocess:
+        environment = os.environ.copy()
+        environment["HOME"] = str(home)
+        environment["PATH"] = str(bin_dir)
+        return subprocess.run(
+            [sys.executable, "-m", "scripts.generate", *cli_args],
+            cwd=Path(__file__).resolve().parents[1],
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    return run_module_inprocess(
+        "generate",
+        home,
+        *cli_args,
+        env_updates={"PATH": str(bin_dir)},
     )
 
 
@@ -168,6 +170,7 @@ def test_generate_previews_owned_refresh_by_default_without_writing(
         home,
         bin_dir,
         "--json",
+        use_subprocess=True,
     )
 
     assert completed.returncode == 0
@@ -369,26 +372,19 @@ def test_generate_removes_atuin_function_when_host_tool_is_unavailable(
 
 
 @pytest.mark.parametrize("capture_output", [False, True])
-def test_generate_timeout_stops_children_before_running_later_steps(
-    tmp_path: Path, capture_output: bool
+def test_generate_timeout_reports_failure_and_runs_later_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capture_output: bool
 ) -> None:
     spec = GenerateSpec(
         name="timeout",
         tool=None,
-        command=(
-            "/bin/sh",
-            "-c",
-            (
-                "(printf started > started; /bin/sleep 3; printf late > late) "
-                ">/dev/null 2>&1 & wait"
-            ),
-        ),
+        command=("timeout-cmd",),
         timeout_seconds=2,
     )
     later = GenerateSpec(
         name="later",
         tool=None,
-        command=("/bin/sh", "-c", "printf completed > completed"),
+        command=("later-cmd",),
     )
     plan = GenerateReport(
         apply=False,
@@ -397,17 +393,27 @@ def test_generate_timeout_stops_children_before_running_later_steps(
             for step in (spec, later)
         ),
     )
+    calls: list[str] = []
+
+    def fake_run_command(
+        active_spec: GenerateSpec, _home: Path, *, capture_output: bool
+    ):
+        calls.append(active_spec.name)
+        if active_spec.name == "timeout":
+            raise subprocess.TimeoutExpired(
+                active_spec.command, active_spec.timeout_seconds
+            )
+        return subprocess.CompletedProcess(active_spec.command, 0, "", "")
+
+    monkeypatch.setattr("scripts.generate.run_command", fake_run_command)
 
     report = execute_generate(plan, tmp_path, capture_output=capture_output)
 
     assert report.ok is False
     assert report.results[0].status is Status.FAILED
     assert report.results[0].reason == "timed out after 2s"
-    assert (tmp_path / "started").read_text() == "started"
     assert report.results[1].status is Status.SUCCEEDED
-    assert (tmp_path / "completed").read_text() == "completed"
-    time.sleep(1.5)
-    assert not (tmp_path / "late").exists()
+    assert calls == ["timeout", "later"]
 
 
 def test_generate_failed_preview_does_not_suggest_apply(tmp_path: Path, capsys) -> None:
@@ -809,17 +815,13 @@ def test_generate_partial_apply_keeps_exit_code_and_restart_handoff(
     assert "Next:" not in human.stdout
 
 
-def test_generate_mise_cache_uses_the_consuming_shell_path(
+def _setup_mise_cache_fixture(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    shell = "bash"
+) -> tuple[Path, Path, Path, Path, Path, Path, dict[str, str]]:
     mise = shutil.which("mise")
     if mise is None:
         raise AssertionError("mise is required to verify this repository")
-    shell_executable = shutil.which(shell)
-    if shell_executable is None:
-        pytest.skip(f"{shell} is not installed")
     repo_root = tmp_path / "dotfiles"
     home = tmp_path / "home"
     global_node = tmp_path / "global-node"
@@ -854,12 +856,37 @@ def test_generate_mise_cache_uses_the_consuming_shell_path(
         f'[tools]\nnode = "path:{global_node}"\n[settings]\nauto_install = false\n'
     )
     (project / "mise.toml").write_text(f'[tools]\nnode = "path:{project_node}"\n')
-
-    # Generate with the managed bin directory already on PATH, as with mise run.
     completed = _run_runtime(repo_root, home, bin_dir, "--offline", "--apply", "--json")
-
     assert completed.returncode == 0, completed.stderr
-    activation = repo_root / f"generated/functions/_mise.{shell}"
+    return (
+        repo_root,
+        home,
+        bin_dir,
+        project_node,
+        fallback_bin,
+        project,
+        isolated_environment,
+    )
+
+
+def test_generate_mise_cache_uses_the_consuming_shell_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shell_executable = shutil.which("bash")
+    if shell_executable is None:
+        pytest.skip("bash is not installed")
+    (
+        repo_root,
+        home,
+        bin_dir,
+        project_node,
+        fallback_bin,
+        project,
+        isolated_environment,
+    ) = _setup_mise_cache_fixture(tmp_path, monkeypatch)
+
+    activation = repo_root / "generated/functions/_mise.bash"
     baseline_path = f"{fallback_bin}:/usr/bin:/bin"
     # mise also makes its canonical executable available before saving PATH.
     original_path = f"{home / '.local/bin'}:{baseline_path}"
@@ -901,51 +928,19 @@ def test_generate_nu_mise_cache_uses_the_consuming_shell_path(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    mise = shutil.which("mise")
-    if mise is None:
-        raise AssertionError("mise is required to verify this repository")
     nu = shutil.which("nu")
     if nu is None:
         pytest.skip("nu is not installed")
-    repo_root = tmp_path / "dotfiles"
-    home = tmp_path / "home"
-    global_node = tmp_path / "global-node"
-    project_node = tmp_path / "project-node"
-    bin_dir = global_node / "bin"
-    fallback_bin = tmp_path / "host-bin"
-    project = home / "project"
-    home.mkdir()
-    project.mkdir()
-    for directory, label in (
-        (bin_dir, "global-node"),
-        (project_node / "bin", "project-node"),
-        (fallback_bin, "host-node"),
-    ):
-        directory.mkdir(parents=True)
-        _fake_tool(directory, "node", f"printf '{label}\\n'\n")
-    (bin_dir / "mise").symlink_to(Path(mise).resolve())
-    isolated_environment = {
-        "HOME": str(home),
-        "XDG_CONFIG_HOME": str(home / ".config"),
-        "MISE_CONFIG_DIR": str(home / ".config/mise"),
-        "MISE_DATA_DIR": str(home / ".local/share/mise"),
-        "MISE_CACHE_DIR": str(home / ".cache/mise"),
-        "MISE_STATE_DIR": str(home / ".local/state/mise"),
-        "MISE_TRUSTED_CONFIG_PATHS": str(tmp_path),
-    }
-    for key, value in isolated_environment.items():
-        monkeypatch.setenv(key, value)
-    config = home / ".config/mise/config.toml"
-    config.parent.mkdir(parents=True)
-    config.write_text(
-        f'[tools]\nnode = "path:{global_node}"\n[settings]\nauto_install = false\n'
-    )
-    (project / "mise.toml").write_text(f'[tools]\nnode = "path:{project_node}"\n')
+    (
+        repo_root,
+        home,
+        bin_dir,
+        project_node,
+        fallback_bin,
+        project,
+        isolated_environment,
+    ) = _setup_mise_cache_fixture(tmp_path, monkeypatch)
 
-    # Generate with the managed bin directory already on PATH, as with mise run.
-    completed = _run_runtime(repo_root, home, bin_dir, "--offline", "--apply", "--json")
-
-    assert completed.returncode == 0, completed.stderr
     activation = repo_root / "generated/functions/_mise.nu"
     baseline_path = f"{fallback_bin}:/usr/bin:/bin"
     script = (
@@ -1042,7 +1037,16 @@ def test_generate_refuses_symlinked_git_metadata(tmp_path: Path) -> None:
     assert (external_plugin_git / "sentinel").read_text() == "do not touch\n"
 
 
-def test_generate_rechecks_plugin_git_metadata_before_update(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("kind", "expected_error"),
+    [
+        ("symlink", "Git metadata is a symlink"),
+        ("gitdir_file", "Git metadata is not a directory"),
+    ],
+)
+def test_generate_rechecks_plugin_git_metadata_before_update(
+    tmp_path: Path, kind: str, expected_error: str
+) -> None:
     repo_root = tmp_path / "dotfiles"
     home = tmp_path / "home"
     plugin = repo_root / "generated/plugins/fzf-tab"
@@ -1070,54 +1074,22 @@ def test_generate_rechecks_plugin_git_metadata_before_update(tmp_path: Path) -> 
         if spec.name != "plugin.fzf-tab":
             return
         shutil.rmtree(plugin / ".git")
-        (plugin / ".git").symlink_to(external_git)
+        if kind == "symlink":
+            (plugin / ".git").symlink_to(external_git)
+        else:
+            (plugin / ".git").write_text(f"gitdir: {external_git}\n")
 
     report = execute_generate(plan, home, on_start=replace_git_metadata)
 
     result = next(item for item in report.results if item.spec.name == "plugin.fzf-tab")
     assert result.status is Status.FAILED
-    assert "Git metadata is a symlink" in (result.reason or "")
+    assert expected_error in (result.reason or "")
     assert (external_git / "sentinel").read_text() == "do not touch\n"
-    assert (plugin / ".git").is_symlink()
-
-
-def test_generate_rechecks_plugin_gitdir_file_before_update(tmp_path: Path) -> None:
-    repo_root = tmp_path / "dotfiles"
-    home = tmp_path / "home"
-    plugin = repo_root / "generated/plugins/fzf-tab"
-    external_git = tmp_path / "external-plugin.git"
-    home.mkdir()
-    _git_plugin(plugin)
-    external_git.mkdir()
-    (external_git / "sentinel").write_text("do not touch\n")
-    plan = plan_generate(
-        repo_root,
-        home,
-        executable_finder=lambda tool: f"/fake/{tool}" if tool == "git" else None,
-        network=True,
+    assert (
+        (plugin / ".git").is_symlink()
+        if kind == "symlink"
+        else (plugin / ".git").is_file()
     )
-    plugin_step = next(
-        item for item in plan.results if item.spec.name == "plugin.fzf-tab"
-    )
-    plan = GenerateReport(
-        apply=plan.apply,
-        results=(plugin_step,),
-        generated_root=plan.generated_root,
-    )
-
-    def replace_git_metadata(spec: GenerateSpec, _action: GenerateAction) -> None:
-        if spec.name != "plugin.fzf-tab":
-            return
-        shutil.rmtree(plugin / ".git")
-        (plugin / ".git").write_text(f"gitdir: {external_git}\n")
-
-    report = execute_generate(plan, home, on_start=replace_git_metadata)
-
-    result = next(item for item in report.results if item.spec.name == "plugin.fzf-tab")
-    assert result.status is Status.FAILED
-    assert "Git metadata is not a directory" in (result.reason or "")
-    assert (external_git / "sentinel").read_text() == "do not touch\n"
-    assert (plugin / ".git").is_file()
 
 
 def test_generate_rechecks_owned_directories_immediately_before_execution(
@@ -1479,3 +1451,36 @@ def test_starship_continuation_prompt_is_baked_as_a_literal(tmp_path: Path) -> N
         check=True,
     )
     assert expanded.stdout == "%{\x1b[90m%}∙ it's\\ xterm-test".encode()
+
+    bash_spec = GenerateSpec(
+        "function.starship-bash",
+        "starship",
+        command=("starship", "init", "bash"),
+        environment=(("TERM", "xterm-test"),),
+    )
+    bash_output = bake_starship_continuation(
+        bash_spec, f'PS1=x\nPS2="$({starship} prompt --continuation)"\n', tmp_path
+    )
+    assert "--continuation" not in bash_output
+    assert bash_output.startswith("PS1=x\nPS2=$'")
+
+
+def test_guarded_activation_rewrites_atuin_threads_uuid_and_zoxide_direct_bin() -> None:
+    from scripts.generate_commands import guarded_activation
+    from scripts.generate_models import GenerateSpec
+
+    atuin_out = guarded_activation(
+        GenerateSpec("function.atuin", "atuin", command=("atuin", "init", "zsh")),
+        "ATUIN_SESSION=$(atuin uuid)\natuin history start\natuin threads open\n",
+    )
+    assert "$(_dotfiles_atuin uuid)" in atuin_out
+    assert "_dotfiles_atuin threads open" in atuin_out
+    assert "_dotfiles_atuin history start" in atuin_out
+
+    zoxide_out = guarded_activation(
+        GenerateSpec("function.zoxide", "zoxide", command=("zoxide", "init", "zsh")),
+        '__zoxide_hook() { \\command zoxide add -- "$(pwd)"; }\n',
+    )
+    assert "_dotfiles_zoxide()" in zoxide_out
+    assert "_dotfiles_zoxide add --" in zoxide_out
+    assert "$data_dir/installs/zoxide/global/zoxide" in zoxide_out

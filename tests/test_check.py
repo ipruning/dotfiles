@@ -97,7 +97,6 @@ def test_inspect_host_reports_capabilities_and_their_invalid_transition(
             .now(UTC)
             .isoformat(timespec="seconds")
             .replace("+00:00", "Z"),
-            "consecutive_delivery_failures": 0,
         },
     )
     maxfiles = _maxfiles_stub(
@@ -108,11 +107,12 @@ def test_inspect_host_reports_capabilities_and_their_invalid_transition(
             "loaded": True,
             "soft_limit": "8192",
             "hard_limit": "65536",
+            "limits_satisfied": True,
         },
     )
     _write_module_source(
         repo_root / "services/macos-maxfiles/macos-maxfiles",
-        'SOFT_LIMIT="8192"\nHARD_LIMIT="65536"',
+        "SOFT_LIMIT = 8192\nHARD_LIMIT = 65536",
     )
 
     available = {
@@ -971,8 +971,16 @@ def test_private_git_identity_requires_name_and_email_and_detects_transition(
     assert degraded_identity.code == "git.private_identity_missing"
 
 
+@pytest.mark.parametrize(
+    "include_header",
+    [
+        '[includeIf "hasconfig:remote.*.url:https://example.com/**"]',
+        '[includeIf "gitdir:~/My Projects/"]',
+    ],
+)
 def test_private_git_identity_accepts_complete_conditional_includes(
     tmp_path: Path,
+    include_header: str,
 ) -> None:
     repo_root = tmp_path / "repo"
     home = tmp_path / "home"
@@ -983,8 +991,7 @@ def test_private_git_identity_accepts_complete_conditional_includes(
     )
     private_config = home / ".private.gitconfig"
     private_config.write_text(
-        '[includeIf "hasconfig:remote.*.url:https://example.com/**"]\n'
-        "  path = ~/.config/git/personal.gitconfig\n"
+        f"{include_header}\n  path = ~/.config/git/personal.gitconfig\n"
     )
     private_config.chmod(0o600)
 
@@ -1117,7 +1124,6 @@ def test_session_health_probe_reports_healthy_agent(tmp_path: Path) -> None:
             "loaded": True,
             "notification_configured": True,
             "last_snapshot_at": now,
-            "consecutive_delivery_failures": 0,
         },
     )
 
@@ -1159,7 +1165,6 @@ def test_session_health_probe_survives_naive_timestamp_and_failed_status(
             "loaded": True,
             "notification_configured": True,
             "last_snapshot_at": "2026-07-15T10:00:00",
-            "consecutive_delivery_failures": 0,
         },
     )
     assert codes["session_health.snapshot"] == "session_health.snapshot_stale"
@@ -1215,7 +1220,7 @@ def test_session_health_probe_treats_absent_tool_as_optional_warning(
 
 def _write_module_source(source: Path, body: str) -> None:
     source.parent.mkdir(parents=True, exist_ok=True)
-    source.write_text(f"#!/bin/bash\n{body}\n")
+    source.write_text(f"#!/usr/bin/env python3\n{body}\n")
 
 
 def _maxfiles_stub(tmp_path: Path, record: dict[str, object]) -> Path:
@@ -1253,7 +1258,7 @@ def test_maxfiles_probe_flags_limit_drift_and_unloaded_daemon(
     (tmp_path / "home").mkdir()
     _write_module_source(
         tmp_path / "repo/services/macos-maxfiles/macos-maxfiles",
-        'SOFT_LIMIT="8192"\nHARD_LIMIT="65536"',
+        "SOFT_LIMIT = 8192\nHARD_LIMIT = 65536",
     )
     stub = _maxfiles_stub(
         tmp_path,
@@ -1263,6 +1268,7 @@ def test_maxfiles_probe_flags_limit_drift_and_unloaded_daemon(
             "loaded": True,
             "soft_limit": "256",
             "hard_limit": "unlimited",
+            "limits_satisfied": False,
         },
     )
 
@@ -1319,6 +1325,32 @@ def test_maxfiles_probe_flags_limit_drift_and_unloaded_daemon(
     assert missing["maxfiles.daemon"].code == "maxfiles.missing"
 
 
+def test_maxfiles_probe_reads_real_python_service_constants(tmp_path: Path) -> None:
+    from scripts.check_macos import maxfiles_findings
+
+    repo_root = Path(__file__).resolve().parents[1]
+    stub = _maxfiles_stub(
+        tmp_path,
+        {
+            "installed": True,
+            "binary": True,
+            "loaded": True,
+            "soft_limit": "256",
+            "hard_limit": "unlimited",
+            "limits_satisfied": False,
+        },
+    )
+    findings = {
+        finding.check: finding
+        for finding in maxfiles_findings(
+            lambda command: str(stub) if command == "macos-maxfiles" else None,
+            repo_root,
+        )
+    }
+    assert findings["maxfiles.limits"].code == "maxfiles.limits_drift"
+    assert findings["maxfiles.limits"].severity is Severity.WARN
+
+
 def test_bash_integration_recognizes_symlinked_checkout(tmp_path: Path) -> None:
     checkout = tmp_path / "workspace/dotfiles"
     (checkout / "shell/bash").mkdir(parents=True)
@@ -1346,55 +1378,6 @@ def test_bash_integration_recognizes_symlinked_checkout(tmp_path: Path) -> None:
 
     assert bash_finding.severity is Severity.OK
     assert bash_finding.code == "shell.bash_ready"
-
-
-def test_private_git_identity_accepts_conditional_include_sections_with_spaces(
-    tmp_path: Path,
-) -> None:
-    repo_root = tmp_path / "repo"
-    home = tmp_path / "home"
-    identity_config = home / ".config/git/personal.gitconfig"
-    identity_config.parent.mkdir(parents=True)
-    identity_config.write_text(
-        "[user]\n  name = Test User\n  email = test@example.com\n"
-    )
-    private_config = home / ".private.gitconfig"
-    private_config.write_text(
-        '[includeIf "gitdir:~/My Projects/"]\n'
-        "  path = ~/.config/git/personal.gitconfig\n"
-    )
-    private_config.chmod(0o600)
-
-    healthy = inspect_host(
-        repo_root,
-        home,
-        executable_finder=lambda command: (
-            f"/tools/{command}" if command in {"git", "mise"} else None
-        ),
-        system_name="Linux",
-    )
-    healthy_identity = next(
-        finding
-        for finding in healthy.findings
-        if finding.check == "git.private_identity"
-    )
-    assert healthy_identity.severity is Severity.OK
-
-    identity_config.write_text("[user]\n  name = Test User\n")
-    degraded = inspect_host(
-        repo_root,
-        home,
-        executable_finder=lambda command: (
-            f"/tools/{command}" if command in {"git", "mise"} else None
-        ),
-        system_name="Linux",
-    )
-    degraded_identity = next(
-        finding
-        for finding in degraded.findings
-        if finding.check == "git.private_identity"
-    )
-    assert degraded_identity.severity is Severity.WARN
 
 
 def test_inspect_host_validates_skillshare_config_when_cli_is_missing(
@@ -1481,7 +1464,6 @@ def test_session_health_probe_reports_unconfigured_and_invalid_status(
             "loaded": True,
             "notification_configured": False,
             "last_snapshot_at": now,
-            "consecutive_delivery_failures": 0,
         },
     )
     assert (

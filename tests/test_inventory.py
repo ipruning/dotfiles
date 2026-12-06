@@ -18,6 +18,7 @@ from scripts.inventory import (
     sanitize_host,
 )
 from scripts.models import Status
+from tests.conftest import run_module_inprocess
 
 BREWFILE = 'tap "acme/tap"\nbrew "fd"\ncask "ghostty"\n'
 GH_EXTENSIONS = "gh poi\tseachicken/gh-poi\tv0.18.1\ngh dash\tdlvhdr/gh-dash\tv4.25.2\n"
@@ -74,6 +75,7 @@ def _run_inventory(
     tmp_path: Path,
     *arguments: str,
     tools: dict[str, FakeToolOptions] | None = None,
+    use_subprocess: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     repo_root = tmp_path / "dotfiles"
     repo_root.mkdir(exist_ok=True)
@@ -88,29 +90,35 @@ def _run_inventory(
         _fake_tool(bin_dir, name, log_path, **options)
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
-    environment = os.environ.copy()
-    environment["HOME"] = str(home)
-    environment["XDG_CONFIG_HOME"] = str(home / ".config")
-    environment["PATH"] = str(bin_dir)
-    completed = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "scripts.inventory",
-            "--repo-root",
-            str(repo_root),
-            "--host",
-            "TestHost",
-            "--applications-root",
-            str(tmp_path / "Applications"),
-            *arguments,
-        ],
-        cwd=Path(__file__).resolve().parents[1],
-        env=environment,
-        check=False,
-        capture_output=True,
-        text=True,
+    cli_args = (
+        "--repo-root",
+        str(repo_root),
+        "--host",
+        "TestHost",
+        "--applications-root",
+        str(tmp_path / "Applications"),
+        *arguments,
     )
+    if use_subprocess:
+        environment = os.environ.copy()
+        environment["HOME"] = str(home)
+        environment["XDG_CONFIG_HOME"] = str(home / ".config")
+        environment["PATH"] = str(bin_dir)
+        completed = subprocess.run(
+            [sys.executable, "-m", "scripts.inventory", *cli_args],
+            cwd=Path(__file__).resolve().parents[1],
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        completed = run_module_inprocess(
+            "inventory",
+            home,
+            *cli_args,
+            env_updates={"PATH": str(bin_dir)},
+        )
     return completed, repo_root / "inventory/TestHost", log_path
 
 
@@ -121,7 +129,9 @@ def test_inventory_previews_exact_plan_by_default_without_collecting(
         tmp_path / "Applications", apps=("Ghostty",), setapp=("TablePlus",)
     )
 
-    completed, host_dir, log_path = _run_inventory(tmp_path, "--json")
+    completed, host_dir, log_path = _run_inventory(
+        tmp_path, "--json", use_subprocess=True
+    )
 
     assert completed.returncode == 0
     document = json.loads(completed.stdout)

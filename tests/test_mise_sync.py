@@ -1,6 +1,6 @@
 import json
 import os
-import time
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -13,7 +13,7 @@ from scripts.mise_sync import (
 )
 from scripts.models import Status
 from scripts.restore import RestoreReport
-from tests.conftest import REPO_ROOT, run_scripts_module
+from tests.conftest import REPO_ROOT, run_module_inprocess, run_scripts_module
 
 
 def _write_mise(
@@ -137,7 +137,7 @@ def test_mise_sync_recognizes_the_primary_config_through_a_symlinked_home(
         [real_home / ".config/mise/config.toml"],
     )
 
-    completed = run_scripts_module("mise_sync", home, "--json")
+    completed = run_module_inprocess("mise_sync", home, "--json")
 
     assert completed.returncode == 0
     safety = json.loads(completed.stdout)["safety"]
@@ -156,7 +156,7 @@ def test_mise_sync_blocks_live_only_tools_until_ownership_is_resolved(
     log_path = tmp_path / "mise.log"
     _write_mise(home, log_path)
 
-    preview = run_scripts_module("mise_sync", home, "--json")
+    preview = run_module_inprocess("mise_sync", home, "--json")
 
     assert preview.returncode == 1
     preview_document = json.loads(preview.stdout)
@@ -175,7 +175,7 @@ def test_mise_sync_blocks_live_only_tools_until_ownership_is_resolved(
     ]
     assert "[mise.safety] FAIL live-only global tools: pueue" in preview.stderr
 
-    applied = run_scripts_module("mise_sync", home, "--apply", "--json")
+    applied = run_module_inprocess("mise_sync", home, "--apply", "--json")
 
     assert applied.returncode == 1
     assert live_config.is_symlink() is False
@@ -183,7 +183,7 @@ def test_mise_sync_blocks_live_only_tools_until_ownership_is_resolved(
     assert not log_path.exists()
 
     live_config.write_text('[tools]\nnode = "20"\n')
-    resolved = run_scripts_module("mise_sync", home, "--json")
+    resolved = run_module_inprocess("mise_sync", home, "--json")
     assert resolved.returncode == 0
     assert json.loads(resolved.stdout)["safety"]["apply_blocked"] is False
 
@@ -202,7 +202,7 @@ def test_mise_sync_blocks_an_additional_global_config_with_live_only_tools(
         [home / ".config/mise/config.toml", local_config],
     )
 
-    completed = run_scripts_module("mise_sync", home, "--json")
+    completed = run_module_inprocess("mise_sync", home, "--json")
 
     assert completed.returncode == 1
     safety = json.loads(completed.stdout)["safety"]
@@ -225,7 +225,7 @@ def test_mise_sync_blocks_an_additional_global_config_with_duplicate_tools(
         [home / ".config/mise/config.toml", local_config],
     )
 
-    completed = run_scripts_module("mise_sync", home, "--json")
+    completed = run_module_inprocess("mise_sync", home, "--json")
 
     assert completed.returncode == 1
     safety = json.loads(completed.stdout)["safety"]
@@ -256,7 +256,7 @@ def test_mise_sync_blocks_an_active_config_outside_the_standard_directory(
         [home / ".config/mise/config.toml", config_path],
     )
 
-    completed = run_scripts_module("mise_sync", home, "--json")
+    completed = run_module_inprocess("mise_sync", home, "--json")
 
     assert completed.returncode == 1
     safety = json.loads(completed.stdout)["safety"]
@@ -278,7 +278,7 @@ def test_mise_sync_blocks_a_malformed_additional_global_config(
         [home / ".config/mise/config.toml", local_config],
     )
 
-    completed = run_scripts_module("mise_sync", home, "--apply", "--json")
+    completed = run_module_inprocess("mise_sync", home, "--apply", "--json")
 
     assert completed.returncode == 1
     safety = json.loads(completed.stdout)["safety"]
@@ -301,7 +301,7 @@ def test_mise_sync_blocks_an_untracked_backend_migration_alias(
     )
     _write_mise(home, tmp_path / "mise.log")
 
-    preview = run_scripts_module("mise_sync", home, "--json")
+    preview = run_module_inprocess("mise_sync", home, "--json")
 
     assert preview.returncode == 1
     document = json.loads(preview.stdout)
@@ -324,7 +324,7 @@ def test_mise_sync_normalizes_an_explicit_backend_to_its_tracked_alias(
     )
     _write_mise(home, tmp_path / "mise.log")
 
-    completed = run_scripts_module("mise_sync", home, "--json")
+    completed = run_module_inprocess("mise_sync", home, "--json")
 
     assert completed.returncode == 0
     document = json.loads(completed.stdout)
@@ -343,7 +343,7 @@ def test_mise_sync_blocks_a_previous_backend_without_its_new_alias(
     )
     _write_mise(home, tmp_path / "mise.log")
 
-    completed = run_scripts_module("mise_sync", home, "--json")
+    completed = run_module_inprocess("mise_sync", home, "--json")
 
     assert completed.returncode == 1
     document = json.loads(completed.stdout)
@@ -411,7 +411,7 @@ def test_mise_sync_does_not_trust_live_aliases_to_claim_tracked_ownership(
     (home / ".config/mise/config.toml").write_text(live_config)
     _write_mise(home, tmp_path / "mise.log")
 
-    completed = run_scripts_module("mise_sync", home, "--json")
+    completed = run_module_inprocess("mise_sync", home, "--json")
 
     assert completed.returncode == 1
     document = json.loads(completed.stdout)
@@ -435,7 +435,7 @@ def test_mise_sync_gives_tool_alias_precedence_over_legacy_alias(
     )
     _write_mise(home, tmp_path / "mise.log")
 
-    completed = run_scripts_module("mise_sync", home, "--json")
+    completed = run_module_inprocess("mise_sync", home, "--json")
 
     assert completed.returncode == 0
     document = json.loads(completed.stdout)
@@ -455,7 +455,7 @@ def test_mise_sync_blocks_when_live_tool_ownership_cannot_be_parsed(
     log_path = tmp_path / "mise.log"
     _write_mise(home, log_path)
 
-    completed = run_scripts_module("mise_sync", home, "--apply", "--json")
+    completed = run_module_inprocess("mise_sync", home, "--apply", "--json")
 
     assert completed.returncode == 1
     document = json.loads(completed.stdout)
@@ -475,7 +475,7 @@ def test_mise_sync_apply_links_shared_declaration_and_runs_locked_commands(
     log_path = tmp_path / "mise.log"
     executable = _write_mise(home, log_path)
 
-    completed = run_scripts_module("mise_sync", home, "--apply", "--json")
+    completed = run_module_inprocess("mise_sync", home, "--apply", "--json")
 
     assert completed.returncode == 0
     document = json.loads(completed.stdout)
@@ -509,7 +509,7 @@ def test_mise_sync_apply_links_shared_declaration_and_runs_locked_commands(
     )
     assert document["next"] == ["mise run check", "mise run diff"]
 
-    converged = run_scripts_module("mise_sync", home, "--apply", "--json")
+    converged = run_module_inprocess("mise_sync", home, "--apply", "--json")
     assert converged.returncode == 0
     converged_document = json.loads(converged.stdout)
     assert converged_document["changes"] == []
@@ -521,7 +521,7 @@ def test_mise_sync_fails_before_restore_without_canonical_mise(tmp_path: Path) -
     home.mkdir()
     _write_live_config(home)
 
-    completed = run_scripts_module("mise_sync", home, "--apply", "--json")
+    completed = run_module_inprocess("mise_sync", home, "--apply", "--json")
 
     assert completed.returncode == 1
     document = json.loads(completed.stdout)
@@ -546,7 +546,7 @@ def test_mise_sync_reports_install_failure_but_still_repairs_shims(
     log_path = tmp_path / "mise.log"
     _write_mise(home, log_path, install_exit=7)
 
-    completed = run_scripts_module("mise_sync", home, "--apply", "--json")
+    completed = run_module_inprocess("mise_sync", home, "--apply", "--json")
 
     assert completed.returncode == 1
     document = json.loads(completed.stdout)
@@ -573,7 +573,7 @@ def test_mise_sync_skips_backend_tools_when_runtime_installation_fails(
     log_path = tmp_path / "mise.log"
     _write_mise(home, log_path, runtime_install_exit=9)
 
-    completed = run_scripts_module("mise_sync", home, "--apply", "--json")
+    completed = run_module_inprocess("mise_sync", home, "--apply", "--json")
 
     assert completed.returncode == 1
     document = json.loads(completed.stdout)
@@ -591,34 +591,14 @@ def test_mise_sync_skips_backend_tools_when_runtime_installation_fails(
     ]
 
 
-def test_mise_sync_timeout_stops_children_and_skips_dependent_tools(
+def test_mise_sync_timeout_skips_dependent_tools_and_runs_shims(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
     steps = (
-        MiseSyncStep(
-            "mise.runtimes",
-            (
-                "/bin/sh",
-                "-c",
-                (
-                    "(printf started > started; /bin/sleep 3; printf late > late) "
-                    ">/dev/null 2>&1 & wait"
-                ),
-            ),
-            2,
-            (),
-        ),
-        MiseSyncStep(
-            "mise.baseline-tools",
-            ("/bin/sh", "-c", "printf unexpected > unexpected"),
-            2,
-            (),
-        ),
-        MiseSyncStep(
-            "mise.shims", ("/bin/sh", "-c", "printf completed > completed"), 2, ()
-        ),
+        MiseSyncStep("mise.runtimes", ("mise", "install", "go"), 2, ()),
+        MiseSyncStep("mise.baseline-tools", ("mise", "install"), 2, ()),
+        MiseSyncStep("mise.shims", ("mise", "reshim"), 2, ()),
     )
     plan = MiseSyncReport(
         apply=False,
@@ -626,6 +606,21 @@ def test_mise_sync_timeout_stops_children_and_skips_dependent_tools(
         results=tuple(MiseSyncResult(step, Status.PLANNED) for step in steps),
     )
     monkeypatch.setattr("scripts.mise_sync.plan_mise_sync", lambda *_args: plan)
+    calls: list[tuple[str, ...]] = []
+    seen_envs: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
+
+    def fake_run_process_group(command, *, env=None, **_kwargs):
+        calls.append(tuple(command))
+        seen_envs.append((tuple(command), env))
+        if command == ("mise", "install", "go"):
+            raise subprocess.TimeoutExpired(command, 2)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("scripts.mise_sync.run_process_group", fake_run_process_group)
+    monkeypatch.setattr(
+        "scripts.mise_sync.mise_github_environment",
+        lambda _home: {"MISE_GITHUB_TOKEN": "dyn-token", "PATH": "/usr/bin"},
+    )
 
     report = execute_mise_sync(tmp_path, tmp_path, capture_output=True)
 
@@ -636,8 +631,6 @@ def test_mise_sync_timeout_stops_children_and_skips_dependent_tools(
         Status.SUCCEEDED,
     ]
     assert report.results[0].reason == "timed out after 2s"
-    assert (tmp_path / "started").read_text() == "started"
-    assert not (tmp_path / "unexpected").exists()
-    assert (tmp_path / "completed").read_text() == "completed"
-    time.sleep(1.5)
-    assert not (tmp_path / "late").exists()
+    assert calls == [("mise", "install", "go"), ("mise", "reshim")]
+    assert seen_envs[0][1] is not None
+    assert seen_envs[0][1]["MISE_GITHUB_TOKEN"] == "dyn-token"

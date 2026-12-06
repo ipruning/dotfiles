@@ -20,7 +20,7 @@ from scripts.models import Severity
 from scripts.restore import RestoreReport, apply_restore
 from scripts.setup_linux_lite import apply_setup
 from scripts.update import execute_updates
-from tests.conftest import run_scripts_module
+from tests.conftest import run_module_inprocess, run_scripts_module
 
 
 def _write_policy(home: Path, content: str) -> Path:
@@ -94,7 +94,7 @@ def test_host_policy_refuses_every_cli_mutation_before_planning(
     home = tmp_path / "home"
     _write_policy(home, policy)
 
-    completed = run_scripts_module(
+    completed = run_module_inprocess(
         module,
         home,
         *_apply_arguments(module, tmp_path),
@@ -136,7 +136,7 @@ def test_audit_only_policy_keeps_cli_previews_available(
         f'mode = "audit-only"\nmise_path = "{mise}"\n',
     )
 
-    completed = run_scripts_module(
+    completed = run_module_inprocess(
         module,
         home,
         *_apply_arguments(module, tmp_path),
@@ -162,7 +162,7 @@ def test_audit_only_mise_preview_observes_live_only_tools_without_failing(
         f'mode = "audit-only"\nmise_path = "{mise}"\n',
     )
 
-    completed = run_scripts_module("mise_sync", home, "--json")
+    completed = run_module_inprocess("mise_sync", home, "--json")
 
     assert completed.returncode == 0
     document = json.loads(completed.stdout)
@@ -339,3 +339,13 @@ def test_absent_policy_preserves_managed_defaults(tmp_path: Path) -> None:
         profile="linux-lite",
     )
     assert all(finding.check != "host_policy.mode" for finding in report.findings)
+
+
+def test_host_policy_cli_subprocess_smoke(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    _write_policy(home, 'mode = "audit-only"\n')
+
+    completed = run_scripts_module("restore", home, "hushlogin", "--apply", "--json")
+
+    assert completed.returncode == 1
+    assert json.loads(completed.stdout)["error"]["code"] == "host_policy.audit_only"

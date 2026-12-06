@@ -98,7 +98,7 @@ def test_diff_timeout_reports_an_incomplete_scan(
     monkeypatch.setattr("scripts.diff.DRIFT_TIMEOUT_SECONDS", 0.02)
 
     def slow_read(_path: Path) -> None:
-        time.sleep(0.5)
+        time.sleep(0.06)
 
     monkeypatch.setattr("scripts.diff.read_mapping_config", slow_read)
     with pytest.raises(MappingError, match="inspection timed out"):

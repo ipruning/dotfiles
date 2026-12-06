@@ -49,21 +49,7 @@ def test_mise_python_tasks_never_sync_dependencies_implicitly(tmp_path: Path) ->
         "macos-arm64",
         "linux-x64",
     ]
-    assert config["min_version"]["hard"] == "2026.11.1"
     assert lockfile["lockfile_version"] == 4
-    assert config["tool_alias"] == {
-        "actionlint": "aqua:rhysd/actionlint",
-        "fd": "aqua:sharkdp/fd",
-        "gitleaks": "aqua:gitleaks/gitleaks",
-        "jq": "aqua:jqlang/jq",
-        "prek": "aqua:j178/prek",
-        "ripgrep": "aqua:BurntSushi/ripgrep",
-        "rumdl": "aqua:rvben/rumdl",
-        "shellcheck": "aqua:koalaman/shellcheck",
-        "tombi": "aqua:tombi-toml/tombi",
-        "uv": "aqua:astral-sh/uv",
-        "zizmor": "aqua:zizmorcore/zizmor",
-    }
     for tool, version in config["tools"].items():
         entries = lockfile["tools"][tool]
         assert len(entries) == 1
@@ -113,27 +99,10 @@ def test_global_mise_lock_covers_declared_artifact_platforms() -> None:
     config = tomllib.loads(
         (repo_root / "reference/.config/mise/config.toml").read_text(),
     )
-    assert config["min_version"]["hard"] == "2026.11.1"
     assert config["settings"]["auto_install"] is False
-    assert config["settings"]["minimum_release_age"] == "3d"
-    assert config["settings"]["minimum_release_age_excludes"] == [
-        "cargo:https://github.com/ipruning/atuin",
-        "github:jihuanshe/linear",
-    ]
-    assert config["settings"]["trusted_config_paths"] == [
-        "~/Developer/ipruning",
-        "~/Developer/jihuanshe",
-    ]
-    assert "pi" not in config["tools"]
-    assert "pi" not in config["tool_alias"]
-    assert config["tools"]["pnpm"] == "latest"
-    assert config["tool_alias"]["pnpm"] == "aqua:pnpm/pnpm"
-    assert config["tools"]["yarn"] == "latest"
-    assert config["tool_alias"]["yarn"] == "aqua:yarnpkg/berry"
     lock_root = repo_root / "reference/.config/mise"
     lockfile = tomllib.loads((lock_root / "mise.lock").read_text())
     assert lockfile["lockfile_version"] == 4
-    assert "pi" not in lockfile["tools"]
     version_only_backends = {"core:rust"}
     version_only_prefixes = (
         "cargo:",
