@@ -4,10 +4,10 @@ Personal configuration references and maintenance tasks for macOS and Linux
 hosts. The repository reports drift and missing capabilities; it never
 overwrites `$HOME` or rebuilds a machine on its own.
 
-[`AGENTS.md`](AGENTS.md) defines the layout (`scripts/`, `reference/`,
-`mackup/`, `shell/`, `commands/`, `services/`, `manual/`, `generated/`,
-`inventory/`), the shared status and severity vocabulary, and the
-Operator/Executor handoff. This README describes how to operate the tasks.
+[`AGENTS.md`](AGENTS.md) defines the layout (`manifest.toml`, `scripts/`,
+`reference/`, `shell/`, `commands/`, `services/`, `manual/`, `generated/`,
+`inventory/`) and repository rules. This README describes how to operate the
+tasks.
 
 ## Daily maintenance
 
@@ -62,8 +62,8 @@ mise run mise-sync -- --apply
   `.venv`'s interpreter directly, because mise
   inserts its PATH entries where the shims directory sits (after `/usr/bin` on
   Omarchy).
-- On Linux, `diff` and `check` select the `linux-lite` profile; macOS selects
-  `macos`. Pass `--profile full` to audit every stored reference.
+- On Linux, `diff` selects the `linux_lite = true` entries in `manifest.toml` by
+  default; pass `--all` to audit every stored reference.
 
 ### Host-local ownership policy
 
@@ -93,22 +93,25 @@ the shell gate, and actionlint plus zizmor for workflows. CI fails if verificati
 provision through `.agents/setup` and check offline with `.agents/resume`; they
 never apply host configuration.
 
-- `lint` inspects repository paths, mappings, and dangling symlinks, with
-  the same result on every host. `check` reports workspace, toolchain, and
-  application paths in live reference configurations that miss on this host.
+- `lint` inspects repository paths, `manifest.toml`, mise alias uniqueness, and
+  dangling symlinks, with the same result on every host. `check` reports missing
+  tools, host-bound paths, dangling repo links, Skillshare config, and macOS
+  service health.
+- `secrets` scans every tracked working-tree file via `gitleaks dir` in an
+  isolated temp directory; GitHub Actions also scans the PR/push commit range
+  with `gitleaks git`.
 - `shell` runs `bash -n` and ShellCheck on Bash files, and `zsh -n` where zsh is
-  installed (elsewhere those files are reported as not applicable).
+  installed.
 
 ## Configuration drift
 
-`diff` compares profile-relevant paths under `reference/` with their `$HOME`
-counterparts using `mackup/applications/`. It reports locations and file kinds
-and compares the bytes of matching regular files. Drift exits 0. An incomplete
-inspection exits non-zero.
+`diff` compares paths under `reference/` with their `$HOME` counterparts using
+`manifest.toml`. It reports locations and file kinds and compares the bytes of
+matching regular files. Drift exits 0. An incomplete inspection exits non-zero.
 
 ```bash
 mise run diff
-mise run diff -- git --json
+mise run diff -- git
 mise run diff -- --require-links
 ```
 
@@ -197,18 +200,15 @@ Tool owners:
 
 ## Host health and doctor
 
-`check` reports required executables and optional capabilities for the selected
-profile; warnings pass unless `--strict`. It verifies the canonical mise binary,
-other mise copies, shim targets, and generated activation. It parses Skillshare's
-YAML without running the CLI (`skillshare status` and `doctor` may migrate or
-write, so run them explicitly). On macOS it reads `macos-session-health status`.
+`check` reports required executables, canonical mise health, private Git
+identity, host-bound paths, dangling repo links, Skillshare YAML, and (on macOS)
+`macos-maxfiles`, `macos-session-health`, and `cursoruiviewservice-watchdog`
+status.
 
-`doctor` aggregates `check`, `diff`, a `mise-sync` preview, and `lint`, then
-probes `mise doctor`, `brew doctor`, `gh auth status`, `jh auth status`, and
-`pueue status` when present, and warns if a static `MISE_GITHUB_TOKEN` is set in
-the environment. It skips `skillshare doctor`, which writes. `clean` previews `mise prune` (unused tool
-versions and missing tracked configs), `brew autoremove`, and `brew cleanup`,
-and runs them only with `--apply`.
+`doctor` (`scripts.check --all`) adds `lint`, `diff`, and external read-only
+probes (`mise doctor`, `brew doctor`, `gh auth status`) when present (it skips
+`skillshare doctor`, which can write). `clean` previews `mise prune`, `brew
+autoremove`, and `brew cleanup`, and runs them only with `--apply`.
 
 ## Host updates
 
@@ -230,8 +230,7 @@ and runs them only with `--apply`.
 `update` never changes the shared declaration, installs missing tools, restores
 configuration, pulls Git, cleans versions, or restarts services or shells. A
 live declaration that differs from the reference makes the mise step report the
-conflict. In JSON mode stdout holds one report; failures name the command,
-directory, exit code, and output tail.
+conflict.
 
 ## Generated state
 

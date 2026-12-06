@@ -5,17 +5,17 @@ semantics live in `README.md`.
 
 ## Layout
 
-Each top-level directory owns one primitive:
+Each top-level entry owns one primitive:
 
-| Directory | Primitive | Owner and rule |
+| Path | Primitive | Owner and rule |
 | --- | --- | --- |
-| `scripts/` | task | Every `mise run <task>`. `mise.toml` stays a thin adapter: task `foo-bar` runs `python -m scripts.foo_bar`; companion modules are named `<task>_*.py`. |
+| `manifest.toml` | mapping | Declarative `[apps.<name>]` table mapping reference files to `$HOME` and `~/.config`, with `linux_lite = true` for Linux Lite hosts. |
+| `scripts/` | task | Lean Python modules backing `mise run <task>`: `common`, `sync`, `generate`, `mise_sync`, `update`, `check`, `lint`, `host`, `zsh_profile`. |
 | `reference/` | reference | Desired configuration files. Compared with live files, applied only by an explicit scoped `restore`. |
-| `mackup/` | mapping | Application-to-path mapping used by the repository's configuration tasks. |
 | `shell/` | shell fragment | Zsh and Bash files sourced by the reference startup files. |
 | `commands/` | command | Independent user commands on the macOS `PATH`, indexed in `commands/README.md`. |
 | `services/` | service | Self-installing tools that own their installation, launchd/systemd files, tests, and runbook. |
-| `manual/` | manual config | Tracked configuration no task applies; the operator copies it by hand (browser extension settings, GitHub rulesets). |
+| `manual/` | manual config | Tracked configuration no task applies; the operator copies it by hand (browser extension settings, Zed configs, GitHub rulesets). |
 | `generated/` | generated | Ignored local output written only by `mise run generate`. Never track it or read it as host truth. |
 | `inventory/` | snapshot | Per-host software snapshots written only by `mise run inventory`; one point in time, never current host truth. |
 
@@ -24,25 +24,22 @@ repository root is `DOTFILES_ROOT` in shell and `repo_root` in Python.
 
 ## Working rules
 
-- `check`, `lint`, and `diff` (plus every external command they invoke) must
-  stay strictly read-only. Every other task plans by default (`plan_*`) and
-  mutates only with `--apply`; do not add `--dry-run` flags or mutate-by-default
-  entrypoints. Run the corresponding read-only check or preview before mutating
-  the host with `--apply`.
+- `check`, `doctor`, `lint`, `shell`, `secrets`, and `diff` (plus every
+  external command they invoke) must stay strictly read-only. Every mutating
+  task previews by default and mutates only with `--apply`; do not add
+  `--dry-run` flags or mutate-by-default entrypoints. Run the corresponding
+  read-only check or preview before mutating the host with `--apply`.
 - Direction: `restore` makes live point at reference; `adopt` copies live back
   into reference.
-- `--json` emits only machine-readable JSON on stdout and sends operational
-  failures to stderr. Keep report and `Finding` schemas compatible with
-  `scripts/models.py` and `scripts/render.py` (`changes` for file-level edits
-  or drift; `steps` for ordered commands or generators).
-- Compose tasks through their public functions or `python -m scripts.<task>
-  --json`. Aggregate verification tasks do not expose `--help`.
+- Compose modules through public functions only (`import-private-name` is
+  enforced by Ruff).
 - Compare reference and live configuration by location and metadata; never
   expose configuration contents in drift reports.
 - Use `ruamel.yaml` for YAML reads and writes. Persistent Python lint/type
   policy belongs in Ruff or ty.
 - Never commit secrets. Track templates (`*.tpl.*`); keep materialized
-  `*private*` files ignored.
+  `*private*` files ignored. `mise run secrets` scans every tracked
+  working-tree file via `gitleaks dir` in an isolated temp copy.
 - Run `mise run verify` after changing Python tasks, shell files, mappings, or
   repository layout.
 
@@ -92,6 +89,14 @@ These rules describe the reference Zsh setup; Linux Lite Bash uses
   `.zshenv` puts first on `PATH`; Zsh never loads `mise activate`. `PATH` holds
   no `mise/installs/<tool>/<version>` directory, so an upgrade or install is
   visible on the next call in every shell and agent snapshot.
+- Interactive Zsh defers `compinit` and ZLE plugins (`fzf-tab`,
+  `zsh-autosuggestions`, `fast-syntax-highlighting`) until the first
+  `zle-line-init`, so non-TTY `zsh -i -c` skips them and interactive terminals
+  paint the first prompt immediately.
+- Starship reads `DOTFILES_GH_USER`, `DOTFILES_MODAL_PROFILE`, and
+  `DOTFILES_STICKY_NOTE` via `[env_var.*]`, populated in pure Zsh inside a
+  `precmd` hook (`shell/zsh/env.zsh`) with mtime caching and zero forks per
+  prompt.
 - Project `[env]` values, `_.file`, `_.path`, and `_.python.venv` reach only
   processes mise launches: shims, `mise exec --`, and `mise run`. The shell
   itself does not see them; inspect them with `mise env`, and run non-mise

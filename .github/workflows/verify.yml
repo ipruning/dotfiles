@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Configure the Python dependency cache
         run: echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >> "$GITHUB_ENV"
@@ -35,6 +36,31 @@ jobs:
         run: mise exec -- uv sync --locked --python "$(mise which python)" --no-python-downloads
       - name: Verify
         run: mise run verify
+      - name: Scan commit range for secrets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          ZERO="0000000000000000000000000000000000000000"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ] && [ -n "$PR_HEAD_SHA" ]; then
+            LOG_OPTS="${PR_BASE_SHA}..${PR_HEAD_SHA} --diff-merges=first-parent"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "$ZERO" ]; then
+            if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$BEFORE_SHA" || true
+            fi
+            if git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              LOG_OPTS="${BEFORE_SHA}..${HEAD_SHA} --diff-merges=first-parent"
+            else
+              LOG_OPTS="${HEAD_SHA} -1 --diff-merges=first-parent"
+            fi
+          else
+            LOG_OPTS="${HEAD_SHA} -1 --diff-merges=first-parent"
+          fi
+          "$(mise which gitleaks)" git --no-banner --redact --verbose --log-opts="$LOG_OPTS"
       - name: Check verification did not change repository files
         run: |
           git diff --exit-code
