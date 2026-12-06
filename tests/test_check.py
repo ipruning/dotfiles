@@ -1919,3 +1919,31 @@ def test_gh_pager_finding_respects_gh_pager_and_pager_env_precedence(
         )
         is None
     )
+
+
+def test_host_path_findings_ignores_template_placeholders_and_rex_fallbacks(
+    tmp_path: Path,
+) -> None:
+    from scripts.check_paths import host_path_findings
+
+    repo_root = tmp_path / "dotfiles"
+    home = tmp_path / "home"
+    rex_dir = repo_root / "reference/.config/rex"
+    rex_dir.mkdir(parents=True)
+    (rex_dir / "actions.lua").write_text(
+        'local s = f"~/Developer/worktrees/{wt}"\n'
+        'local fallback = "/usr/local/bin/rex"\n'
+    )
+    (rex_dir / "watch.lua").write_text(
+        'local fallback = "/usr/local/libexec/send-brrr"\n'
+    )
+    live_rex = home / ".config/rex"
+    live_rex.mkdir(parents=True)
+    (live_rex / "actions.lua").symlink_to(rex_dir / "actions.lua")
+    (live_rex / "watch.lua").symlink_to(rex_dir / "watch.lua")
+
+    findings = host_path_findings(repo_root, home, "Darwin")
+
+    assert [(f.code, f.severity) for f in findings] == [
+        ("reference.host_paths_resolved", Severity.OK)
+    ]

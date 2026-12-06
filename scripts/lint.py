@@ -68,6 +68,9 @@ OPTIONAL_PATHS = {
     ("reference/.zshrc", "/usr/local/Cellar"),
     ("reference/.zshrc", "/usr/local/share/zsh/site-functions"),
     ("reference/.zshrc", "/usr/local/share/info"),
+    ("reference/.config/rex/actions.lua", "/usr/local/bin/rex"),
+    ("reference/.config/rex/actions.lua", "/usr/local/bin/zed"),
+    ("reference/.config/rex/watch.lua", "/usr/local/libexec/send-brrr"),
 }
 
 
@@ -146,6 +149,8 @@ def _path_kind(relative: str, raw: str) -> str:
             "${HOME}/work/",
         ),
     ):
+        if "{" in raw.removeprefix("${HOME}/"):
+            return "home_relative"
         return "personal_workspace"
     if raw.startswith(("/opt/homebrew", "/usr/local")):
         return "toolchain"
