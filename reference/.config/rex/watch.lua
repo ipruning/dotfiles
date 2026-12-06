@@ -66,7 +66,7 @@ local function find_brrr_bin()
   local home = os.getenv("HOME") or ""
   local candidates = {
     home .. "/.local/bin/send-brrr",
-    "/usr/local/libexec/send-brrr",
+    "/usr/local/bin/send-brrr",
   }
   for _, p in ipairs(candidates) do
     if file_exists(p) then
@@ -201,7 +201,7 @@ local function short_block_id(block_id)
   return block_id:match("([0-9a-f]+)$") or block_id:sub(-8)
 end
 
-local function send_brrr(title, subtitle, message, thread_id)
+local function send_brrr(title, subtitle, message, thread_id, level)
   if not BRRR_BIN then
     return
   end
@@ -211,6 +211,9 @@ local function send_brrr(title, subtitle, message, thread_id)
     "--subtitle", subtitle,
     "--message", message,
     "--thread-id", thread_id,
+    "--source", "rex",
+    "--host", HOSTNAME,
+    "--level", level or "alert",
   }
   local _, err = rex.exec.start(argv, {
     detach = true,
@@ -518,7 +521,8 @@ if BRRR_BIN then
         HOSTNAME .. " · " .. s_label .. "：任务已完成",
         subtitle,
         "耗时 " .. format_duration_zh(elapsed) .. "，可以回 Rex 验收结果。",
-        thread_id
+        thread_id,
+        "info"
       )
     elseif state == "error" and elapsed >= MIN_ERROR_SECONDS then
       local s_label, subtitle, thread_id = build_context_labels(sid, bid, rec)

@@ -62,7 +62,7 @@ OPTIONAL_PATHS = frozenset({
     ("reference/.zshrc", "/usr/local/share/info"),
     ("reference/.config/rex/actions.lua", "/usr/local/bin/rex"),
     ("reference/.config/rex/actions.lua", "/usr/local/bin/zed"),
-    ("reference/.config/rex/watch.lua", "/usr/local/libexec/send-brrr"),
+    ("reference/.config/rex/watch.lua", "/usr/local/bin/send-brrr"),
 })
 HOST_BOUND_KINDS = frozenset({
     "dotfiles_root",
