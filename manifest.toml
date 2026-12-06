@@ -22,7 +22,7 @@ xdg = ["bat/config"]
 
 [apps.btop]
 linux_lite = true
-xdg = ["btop"]
+xdg = ["btop/btop.conf"]
 
 [apps.cursor]
 home = [
@@ -103,11 +103,7 @@ xdg = ["television"]
 home = [".vimrc"]
 
 [apps.visual-studio-code]
-home = [
-    "Library/Application Support/Code/User/keybindings.json",
-    "Library/Application Support/Code/User/settings.json",
-]
-xdg = ["Code/User/keybindings.json", "Code/User/settings.json"]
+home = ["Library/Application Support/Code/User/settings.json"]
 
 [apps.yazi]
 xdg = [
