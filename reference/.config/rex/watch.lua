@@ -89,6 +89,7 @@ local block_app = {}
 local working_since = {}
 local last_state = {}
 local blocked_timers = {}
+local pending_blocked_id = {}
 local notified_blocked = {}
 
 local function url_decode(s)
@@ -227,6 +228,23 @@ local function cancel_blocked_timer(block_id)
     t:cancel()
     blocked_timers[block_id] = nil
   end
+  pending_blocked_id[block_id] = nil
+end
+
+local function find_live_blocked(session_id, block_id)
+  local res, err = rex.block.call(TERMINAL, "program_status", {
+    session_id = session_id,
+    block_id = block_id,
+  })
+  if err ~= nil or not res then
+    return nil
+  end
+  for _, rec in ipairs(res.records or {}) do
+    if rec.state == "blocked" then
+      return rec
+    end
+  end
+  return nil
 end
 
 local function build_context_labels(session_id, block_id, record)
@@ -343,49 +361,51 @@ end)
 
 if BRRR_BIN then
   rex.on("terminal.program_status_removed", function(ctx, ev)
+    local bid = ctx.block_id
     for _, id in ipairs(ev.ids or {}) do
       if id == "" then
-        cancel_blocked_timer(ctx.block_id)
-        working_since[ctx.block_id] = nil
-        last_state[ctx.block_id] = nil
-        notified_blocked[ctx.block_id] = nil
+        working_since[bid] = nil
+        last_state[bid] = nil
+      end
+      if pending_blocked_id[bid] ~= nil and (id == "" or pending_blocked_id[bid] == id) then
+        cancel_blocked_timer(bid)
+      end
+      if notified_blocked[bid] ~= nil and (id == "" or notified_blocked[bid] == id) then
+        notified_blocked[bid] = nil
       end
     end
   end)
 
   rex.on("terminal.program_status_changed", function(ctx, ev)
-    if ev.id ~= "" or not ev.record then
+    if not ev.record then
       return
     end
     local bid = ctx.block_id
     local sid = ctx.session_id
+    local ev_id = ev.id or ""
     block_session[bid] = sid
     local rec = ev.record
     local state = rec.state
-    local prev = last_state[bid]
-    last_state[bid] = state
-
-    if state == "working" then
-      cancel_blocked_timer(bid)
-      notified_blocked[bid] = nil
-      if not working_since[bid] then
-        working_since[bid] = os.time()
-      end
-      return
-    end
 
     if state == "blocked" then
+      if ev_id == "" then
+        last_state[bid] = state
+      end
       if notified_blocked[bid] or blocked_timers[bid] then
         return
       end
-      local kind_text = BLOCKED_KIND_ZH[rec.kind] or "等待确认"
+      pending_blocked_id[bid] = ev_id
+      local snap_rec = rec
       blocked_timers[bid] = rex.after(BLOCKED_DEBOUNCE, function()
         blocked_timers[bid] = nil
-        if last_state[bid] ~= "blocked" then
+        pending_blocked_id[bid] = nil
+        local live = find_live_blocked(sid, bid)
+        if not live then
           return
         end
-        notified_blocked[bid] = true
-        local s_label, subtitle, thread_id = build_context_labels(sid, bid, rec)
+        local kind_text = BLOCKED_KIND_ZH[live.kind or snap_rec.kind] or "等待确认"
+        notified_blocked[bid] = live.id or ev_id
+        local s_label, subtitle, thread_id = build_context_labels(sid, bid, live)
         send_brrr(
           HOSTNAME .. " · " .. s_label .. "：" .. kind_text,
           subtitle,
@@ -393,6 +413,32 @@ if BRRR_BIN then
           thread_id
         )
       end)
+      return
+    end
+
+    if ev_id ~= "" then
+      if pending_blocked_id[bid] == ev_id then
+        cancel_blocked_timer(bid)
+      end
+      if notified_blocked[bid] == ev_id then
+        notified_blocked[bid] = nil
+      end
+      return
+    end
+
+    local prev = last_state[bid]
+    last_state[bid] = state
+
+    if state == "working" then
+      if pending_blocked_id[bid] == "" then
+        cancel_blocked_timer(bid)
+      end
+      if notified_blocked[bid] == "" then
+        notified_blocked[bid] = nil
+      end
+      if not working_since[bid] then
+        working_since[bid] = os.time()
+      end
       return
     end
 

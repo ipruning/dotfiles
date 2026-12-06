@@ -10,7 +10,9 @@ type AmpPluginApi = {
   ) => void;
 };
 
-const REPORTER = path.join(os.homedir(), ".config", "rex", "osc7577-report.py");
+const XDG_CONFIG_HOME =
+  process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config");
+const REPORTER = path.join(XDG_CONFIG_HOME, "rex", "osc7577-report.py");
 
 function findThreadId(payload: unknown): string | undefined {
   if (typeof payload !== "object" || payload === null) return undefined;

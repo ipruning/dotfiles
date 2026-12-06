@@ -20,7 +20,7 @@ alias rsyncssh="rsync -Pr"
 
 alias cdr='cd "$(git rev-parse --show-toplevel)"'
 
-alias rxs='/usr/bin/python3 "$HOME/.config/rex/osc7501-wrap.py"'
+alias rxs='/usr/bin/python3 "${XDG_CONFIG_HOME:-$HOME/.config}/rex/osc7501-wrap.py"'
 
 # 👇 macOS
 if [[ $OSTYPE == darwin* ]]; then

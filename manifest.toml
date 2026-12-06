@@ -74,6 +74,7 @@ xdg = ["nushell/config.nu", "nushell/env.nu"]
 
 [apps.rex]
 linux_lite = true
+home = [".local/bin/rxs"]
 xdg = [
     "rex/actions.lua",
     "rex/init.lua",
