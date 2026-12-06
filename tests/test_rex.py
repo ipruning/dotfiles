@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ LUA_BIN = shutil.which("luajit") or shutil.which("lua")
 WRAP_PATH = REPO_ROOT / "reference/.config/rex/osc7501-wrap.py"
 REPORT_PATH = REPO_ROOT / "reference/.config/rex/osc7577-report.py"
 STATUSLINE_PATH = REPO_ROOT / "reference/.gemini/antigravity-cli/statusline.py"
+AMP_PLUGIN_PATH = REPO_ROOT / "reference/.config/amp/plugins/rex-resume.ts"
 ACTIONS_PATH = REPO_ROOT / "reference/.config/rex/actions.lua"
 WATCH_PATH = REPO_ROOT / "reference/.config/rex/watch.lua"
 RXS_BIN = REPO_ROOT / "reference/.local/bin/rxs"
@@ -40,6 +42,14 @@ def _init_repo(path: Path) -> None:
     (path / "README.md").write_text("hi\n")
     subprocess.run(["git", "add", "README.md"], cwd=path, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=path, check=True)
+
+
+def _require_lua() -> str:
+    if LUA_BIN is None:
+        if os.environ.get("CI"):
+            pytest.fail("lua/luajit is required in CI for Rex Lua behavioral tests")
+        pytest.skip("lua/luajit not installed")
+    return LUA_BIN
 
 
 def test_osc7501_wrap_ascii_safe_app_and_no_argv_leak(
@@ -87,7 +97,30 @@ def test_osc7501_wrap_ascii_safe_app_and_no_argv_leak(
     assert proc.stdout.strip() == "OK_RXS"
 
 
-def test_osc7577_strict_exit_and_statusline_xdg_cache(tmp_path: Path) -> None:
+def test_osc7577_short_write_loop_and_strict_exit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_module("osc7577_report_test", REPORT_PATH)
+
+    chunks: list[bytes] = []
+
+    def _short_write(_fd: int, data: memoryview) -> int:
+        piece = bytes(data[:11])
+        chunks.append(piece)
+        return len(piece)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(mod.os, "open", lambda _p, _f: 99)
+        mp.setattr(mod.os, "close", lambda _fd: None)
+        mp.setattr(mod.os, "write", _short_write)
+        assert (
+            mod._emit_osc7577("/dev/null", 1234, ["agy", "--resume", "id"], "tok")
+            is True
+        )
+    assert len(chunks) > 1
+    assert b"".join(chunks).startswith(b"\x1b]7577;")
+    assert b"".join(chunks).endswith(b"\x1b\\")
+
     # Without OSC7577_TOKEN: default exits 0 (hook-safe), --strict-exit exits 1.
     env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
     r_default = subprocess.run(
@@ -120,7 +153,8 @@ def test_osc7577_strict_exit_and_statusline_xdg_cache(tmp_path: Path) -> None:
     )
     assert r_strict.returncode == 1
 
-    # Statusline uses XDG_CONFIG_HOME + XDG_CACHE_HOME and only caches when reporter exits 0.
+
+def test_statusline_xdg_cache_token_digest_and_failure_backoff(tmp_path: Path) -> None:
     xdg_cfg = tmp_path / "cfg"
     xdg_cache = tmp_path / "cache"
     (xdg_cfg / "rex").mkdir(parents=True)
@@ -139,41 +173,101 @@ def test_osc7577_strict_exit_and_statusline_xdg_cache(tmp_path: Path) -> None:
         "HOME": str(tmp_path),
         "XDG_CONFIG_HOME": str(xdg_cfg),
         "XDG_CACHE_HOME": str(xdg_cache),
-        "OSC7577_TOKEN": "tok",
+        "OSC7577_TOKEN": "tok-alpha",
         "PATH": "/usr/bin:/bin",
     }
 
-    # Failing emission must NOT cache.
-    r1 = subprocess.run(
-        ["/usr/bin/python3", str(STATUSLINE_PATH)],
-        input=payload,
-        env={**base_env, "FAKE_RC": "1"},
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert r1.returncode == 0, r1.stderr
-    assert (
-        not list((xdg_cache / "rex-osc7577").glob("*.state"))
-        if (xdg_cache / "rex-osc7577").exists()
-        else True
-    )
+    def run_sl(extra_env: dict[str, str], conv_id: str | None = None) -> None:
+        body = (
+            payload
+            if conv_id is None
+            else json.dumps({"conversation_id": conv_id, "cwd": str(tmp_path)})
+        )
+        r = subprocess.run(
+            ["/usr/bin/python3", str(STATUSLINE_PATH)],
+            input=body,
+            env={**base_env, **extra_env},
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, r.stderr
 
-    # Successful emission writes cache inside XDG_CACHE_HOME and passes --strict-exit.
-    r2 = subprocess.run(
-        ["/usr/bin/python3", str(STATUSLINE_PATH)],
-        input=payload,
-        env={**base_env, "FAKE_RC": "0"},
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert r2.returncode == 0, r2.stderr
-    assert len(list((xdg_cache / "rex-osc7577").glob("agy-*.state"))) == 1
+    # 1) Failing emission must NOT write .state, and triggers failure backoff on immediate retry.
+    run_sl({"FAKE_RC": "1"})
+    assert len(log_file.read_text().splitlines()) == 1
+    assert not list((xdg_cache / "rex-osc7577").glob("*.state"))
+    run_sl({"FAKE_RC": "0"})
+    # Immediate retry with identical key is suppressed by backoff (still 1 call).
+    assert len(log_file.read_text().splitlines()) == 1
+
+    # 2) Changing OSC7577_TOKEN immediately bypasses backoff, invokes reporter, and caches success.
+    run_sl({"FAKE_RC": "0", "OSC7577_TOKEN": "tok-beta"})
+    assert len(log_file.read_text().splitlines()) == 2
+    state_files = list((xdg_cache / "rex-osc7577").glob("agy-*.state"))
+    assert len(state_files) == 1
+    assert "tok-beta" not in state_files[0].read_text()
     assert "--strict-exit" in log_file.read_text()
 
+    # 3) Same key hits cache (still 2 calls); rotated token invalidates cache (3rd call).
+    run_sl({"FAKE_RC": "0", "OSC7577_TOKEN": "tok-beta"})
+    assert len(log_file.read_text().splitlines()) == 2
+    run_sl({"FAKE_RC": "0", "OSC7577_TOKEN": "tok-gamma"})
+    assert len(log_file.read_text().splitlines()) == 3
 
-def test_actions_create_worktree_validates_branch_and_repo(tmp_path: Path) -> None:
+
+def test_amp_plugin_caches_success_and_backs_off_failures(tmp_path: Path) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not installed")
+
+    xdg_cfg = tmp_path / "cfg"
+    (xdg_cfg / "rex").mkdir(parents=True)
+    log_file = tmp_path / "amp_calls.log"
+    (xdg_cfg / "rex/osc7577-report.py").write_text(
+        f"import os, sys\n"
+        f"with open({str(log_file)!r}, 'a') as f: f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+        f"sys.exit(int(os.environ.get('FAKE_RC', '0')))\n"
+    )
+    driver = tmp_path / "driver.mjs"
+    driver.write_text(
+        f"""
+import plugin from {json.dumps(str(AMP_PLUGIN_PATH))};
+const handlers = {{}};
+plugin({{ on: (ev, fn) => {{ handlers[ev] = fn; }} }});
+const payload = {{ thread: {{ id: "T-11111111-1111-1111-1111-111111111111" }} }};
+for (let i = 0; i < 5; i++) {{
+  handlers["agent.start"](payload);
+  handlers["agent.end"](payload);
+}}
+process.env.OSC7577_TOKEN = "tok-2";
+handlers["agent.start"](payload);
+handlers["agent.end"](payload);
+"""
+    )
+    env = {
+        **os.environ,
+        "XDG_CONFIG_HOME": str(xdg_cfg),
+        "OSC7577_TOKEN": "tok-1",
+        "FAKE_RC": "0",
+    }
+    proc = subprocess.run(
+        [node, str(driver)],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = log_file.read_text().splitlines()
+    # 10 events on tok-1 -> 1 spawn; 2 events on tok-2 -> 1 spawn (2 total).
+    assert len(lines) == 2, lines
+    assert all("--strict-exit" in line for line in lines)
+
+
+def test_actions_create_worktree_validates_branch_repo_and_main_symlink(
+    tmp_path: Path,
+) -> None:
     lua_src = ACTIONS_PATH.read_text()
     match = re.search(
         r"local CREATE_WORKTREE_PY = \[\[\n(.*?)\n\]\]", lua_src, re.DOTALL
@@ -216,151 +310,177 @@ def test_actions_create_worktree_validates_branch_and_repo(tmp_path: Path) -> No
 
     # Path belonging to another repo must fail!
     res4 = run_create(repo_b, "feat/api")
-    assert res4["ok"] is False and "another repository" in res4["error"]
+    assert res4["ok"] is False and "not a registered linked worktree" in res4["error"]
+
+    # Symlink aliasing the main checkout (same repo, same branch `main`) must be refused!
+    (wt_dir / "main").symlink_to(repo_a)
+    res5 = run_create(repo_a, "main")
+    assert res5["ok"] is False
 
 
-@pytest.mark.skipif(LUA_BIN is None, reason="lua/luajit not installed")
-def test_watch_lua_notifies_child_blocked_record(tmp_path: Path) -> None:
-    assert LUA_BIN is not None
+def test_rex_lua_behavioral_replays_single_process(tmp_path: Path) -> None:
+    lua_bin = _require_lua()
     fake_brrr = tmp_path / "send-brrr"
     fake_brrr.write_text("#!/bin/sh\nexit 0\n")
     fake_brrr.chmod(0o755)
-    harness = tmp_path / "watch_harness.lua"
+    harness = tmp_path / "rex_batch_harness.lua"
     harness.write_text(
         r"""
-local script_path, brrr_bin = arg[1], arg[2]
-local handlers, timers, started = {}, {}, {}
-local live_records = {}
-rex = {
-  args = { notify = true, brrr_bin = brrr_bin, debounce = 2 },
-  exec = setmetatable({
-    start = function(argv) table.insert(started, argv); return { pid = 1 }, nil end,
-  }, { __call = function() return { ok = true, stdout = "host\n" }, nil end }),
-  log = function() end,
-  call = function() return { sessions = {} }, nil end,
-  after = function(sec, fn)
-    local t = { sec = sec, fn = fn, cancelled = false }
-    function t:cancel() self.cancelled = true end
-    table.insert(timers, t)
-    return t
-  end,
-  on = function(ev, fn) handlers[ev] = fn end,
-  session = {
-    view = function() return { windows = {} }, nil end,
-    describe_block = function() return {}, nil end,
-    set_block_label = function() return {}, nil end,
-  },
-  block = {
-    call = function(_, method)
-      if method == "program_status" then return { records = live_records }, nil end
+local watch_path, actions_path, brrr_bin = arg[1], arg[2], arg[3]
+
+local function run_watch_case(name, fn)
+  local handlers, timers, started = {}, {}, {}
+  local live_records, seeded_sessions = {}, {}
+  rex = {
+    args = { notify = true, brrr_bin = brrr_bin, debounce = 2 },
+    exec = setmetatable({
+      start = function(argv) table.insert(started, argv); return { pid = 1 }, nil end,
+    }, { __call = function() return { ok = true, stdout = "host\n" }, nil end }),
+    log = function() end,
+    call = function(m)
+      if m == "session.list" then return { sessions = seeded_sessions }, nil end
       return {}, nil
     end,
-  },
-}
-assert(loadfile(script_path))()
-
--- Root is working, child tool/1 becomes blocked.
-live_records = {
-  { id = "", state = "working", app = "codex" },
-  { id = "tool/1", state = "blocked", kind = "permission", app = "codex" },
-}
-handlers["terminal.program_status_changed"](
-  { session_id = "s1", block_id = "b1" },
-  { id = "tool/1", record = live_records[2] }
-)
--- Root keeps emitting working; child blocked timer must NOT be cancelled.
-handlers["terminal.program_status_changed"](
-  { session_id = "s1", block_id = "b1" },
-  { id = "", record = live_records[1] }
-)
-for _, t in ipairs(timers) do
-  if not t.cancelled and t.sec == 2 then t.fn() end
-end
-assert(#started == 1, "expected 1 brrr notification for child blocked, got " .. tostring(#started))
-print("WATCH_OK")
-""",
-        encoding="utf-8",
-    )
-    proc = subprocess.run(
-        [LUA_BIN, str(harness), str(WATCH_PATH), str(fake_brrr)],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert proc.returncode == 0, proc.stderr or proc.stdout
-    assert "WATCH_OK" in proc.stdout
-
-
-@pytest.mark.skipif(LUA_BIN is None, reason="lua/luajit not installed")
-def test_actions_open_port_dedups_by_address_and_formats_ipv6(tmp_path: Path) -> None:
-    assert LUA_BIN is not None
-    harness = tmp_path / "ports_harness.lua"
-    harness.write_text(
-        r"""
-local script_path = arg[1]
-local actions = {}
-local picked_items = nil
-local started = {}
-rex = {
-  action = function(def) actions[def.name] = def end,
-  ui = {
-    pick = function(opts)
-      picked_items = opts.items
-      return "[::1]:8080"
+    after = function(sec, cb)
+      local t = { sec = sec, fn = cb, cancelled = false }
+      function t:cancel() self.cancelled = true end
+      table.insert(timers, t)
+      return t
     end,
-  },
-  exec = {
-    start = function(argv) table.insert(started, argv); return { pid = 99 }, nil end,
-  },
-  session = {
-    view = function()
-      return {
-        windows = {
-          {
-            layers = {
-              {
-                blocks = {
-                  { block_id = "b1", label = "dev", creator_name = "com.superlogical.terminal" },
-                },
+    on = function(ev, cb) handlers[ev] = cb end,
+    session = {
+      view = function()
+        return {
+          windows = {
+            {
+              layers = {
+                { blocks = { { block_id = "b1", label = "dev", creator_name = "com.superlogical.terminal" } } },
               },
             },
           },
-        },
-      }, nil
+        }, nil
+      end,
+      describe_block = function() return {}, nil end,
+      set_block_label = function() return {}, nil end,
+    },
+    block = {
+      call = function(_, method)
+        if method == "program_status" then return { records = live_records }, nil end
+        if method == "process" then return { foreground = { name = "codex", cwd = "/tmp" } }, nil end
+        return {}, nil
+      end,
+    },
+  }
+  assert(loadfile(watch_path))()
+  fn({
+    handlers = handlers,
+    timers = timers,
+    started = started,
+    set_live = function(recs) live_records = recs end,
+    set_sessions = function(s) seeded_sessions = s end,
+    fire_timers = function(sec)
+      local snapshot = {}
+      for i, t in ipairs(timers) do snapshot[i] = t end
+      for _, t in ipairs(snapshot) do
+        if not t.cancelled and t.sec == sec then
+          t.cancelled = true
+          t.fn()
+        end
+      end
     end,
-  },
-  block = {
-    call = function(_, method)
-      if method == "ports" then
+  })
+end
+
+-- Case 1: Child tool/1 blocked while root stays working still notifies.
+run_watch_case("child_blocked", function(ctx)
+  local recs = {
+    { id = "", state = "working", app = "codex" },
+    { id = "tool/1", state = "blocked", kind = "permission", app = "codex" },
+  }
+  ctx.set_live(recs)
+  ctx.handlers["terminal.program_status_changed"]({ session_id = "s1", block_id = "b1" }, { id = "tool/1", record = recs[2] })
+  ctx.handlers["terminal.program_status_changed"]({ session_id = "s1", block_id = "b1" }, { id = "", record = recs[1] })
+  ctx.fire_timers(2)
+  assert(#ctx.started == 1, "child_blocked: expected 1 notification, got " .. tostring(#ctx.started))
+end)
+
+-- Case 2: Concurrent child approvals A & B; A clears before debounce, B MUST still notify!
+run_watch_case("concurrent_blocked_A_clears_B_notifies", function(ctx)
+  local rec_a = { id = "tool/A", state = "blocked", kind = "permission", app = "codex" }
+  local rec_b = { id = "tool/B", state = "blocked", kind = "question", app = "codex" }
+  ctx.set_live({ { id = "", state = "working", app = "codex" }, rec_a, rec_b })
+  ctx.handlers["terminal.program_status_changed"]({ session_id = "s1", block_id = "b1" }, { id = "tool/A", record = rec_a })
+  ctx.handlers["terminal.program_status_changed"]({ session_id = "s1", block_id = "b1" }, { id = "tool/B", record = rec_b })
+  -- A is removed during debounce while B remains live.
+  ctx.set_live({ { id = "", state = "working", app = "codex" }, rec_b })
+  ctx.handlers["terminal.program_status_removed"]({ session_id = "s1", block_id = "b1" }, { ids = { "tool/A" } })
+  ctx.fire_timers(2)
+  assert(#ctx.started == 1, "concurrent_blocked: expected 1 notification for B, got " .. tostring(#ctx.started))
+end)
+
+-- Case 3: Startup seed picks up an already-blocked pane.
+run_watch_case("startup_seed_blocked", function(ctx)
+  ctx.set_sessions({ { session_id = "s1", label = "Work" } })
+  ctx.set_live({ { id = "", state = "blocked", kind = "auth", app = "agy" } })
+  ctx.fire_timers(0.2)
+  ctx.fire_timers(2)
+  assert(#ctx.started == 1, "startup_seed_blocked: expected 1 notification, got " .. tostring(#ctx.started))
+end)
+
+-- Case 4: actions.lua open_port dedups by address+port and formats IPv6 brackets.
+do
+  local actions, picked_items, started = {}, nil, {}
+  rex = {
+    action = function(def) actions[def.name] = def end,
+    ui = { pick = function(opts) picked_items = opts.items; return "[::1]:8080" end },
+    exec = { start = function(argv) table.insert(started, argv); return { pid = 99 }, nil end },
+    session = {
+      view = function()
         return {
-          ports = {
-            { protocol = "tcp", port = 8080, address = "127.0.0.1", pid = 10 },
-            { protocol = "tcp", port = 8080, address = "::1", pid = 11 },
-          },
-          processes = {
-            { pid = 10, name = "api-v4" },
-            { pid = 11, name = "api-v6" },
+          windows = {
+            {
+              layers = {
+                { blocks = { { block_id = "b1", label = "dev", creator_name = "com.superlogical.terminal" } } },
+              },
+            },
           },
         }, nil
-      end
-      return {}, nil
-    end,
-  },
-}
-assert(loadfile(script_path))()
-local res = actions.open_port.run({ session_id = "s1" })
-assert(#picked_items == 2, "expected 2 address+port choices, got " .. tostring(#picked_items))
-assert(started[1][2] == "http://[::1]:8080", "unexpected url: " .. tostring(started[1][2]))
-assert(res.address == "::1" and res.port == 8080)
-print("PORTS_OK")
+      end,
+    },
+    block = {
+      call = function(_, method)
+        if method == "ports" then
+          return {
+            ports = {
+              { protocol = "tcp", port = 8080, address = "127.0.0.1", pid = 10 },
+              { protocol = "tcp", port = 8080, address = "::1", pid = 11 },
+            },
+            processes = {
+              { pid = 10, name = "api-v4" },
+              { pid = 11, name = "api-v6" },
+            },
+          }, nil
+        end
+        return {}, nil
+      end,
+    },
+  }
+  assert(loadfile(actions_path))()
+  local res = actions.open_port.run({ session_id = "s1" })
+  assert(#picked_items == 2, "expected 2 address+port choices, got " .. tostring(#picked_items))
+  assert(started[1][2] == "http://[::1]:8080", "unexpected url: " .. tostring(started[1][2]))
+  assert(res.address == "::1" and res.port == 8080)
+end
+
+print("REX_BATCH_OK")
 """,
         encoding="utf-8",
     )
     proc = subprocess.run(
-        [LUA_BIN, str(harness), str(ACTIONS_PATH)],
+        [lua_bin, str(harness), str(WATCH_PATH), str(ACTIONS_PATH), str(fake_brrr)],
         check=False,
         capture_output=True,
         text=True,
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
-    assert "PORTS_OK" in proc.stdout
+    assert "REX_BATCH_OK" in proc.stdout
