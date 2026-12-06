@@ -38,7 +38,7 @@ def test_repo_mise_lock_and_tasks() -> None:
     assert config["settings"]["auto_install"] is False
     assert config["settings"]["lockfile"] is True
     assert config["settings"]["lockfile_platforms"] == ["macos-arm64", "linux-x64"]
-    assert lockfile["lockfile_version"] == 4
+    assert lockfile["lockfile_version"] == 5
 
     for tool, version in config["tools"].items():
         entries = lockfile["tools"][tool]
@@ -64,7 +64,7 @@ def test_global_mise_lock_and_sidecars() -> None:
     lockfile = tomllib.loads((lock_root / "mise.lock").read_text())
 
     assert config["settings"]["auto_install"] is False
-    assert lockfile["lockfile_version"] == 4
+    assert lockfile["lockfile_version"] == 5
     version_only_backends = {"core:rust"}
     version_only_prefixes = ("cargo:", "gem:", "go:", "npm:", "pipx:", "vfox:")
     missing: list[str] = []

@@ -40,7 +40,7 @@ mise run mise-sync
 mise run mise-sync -- --apply
 ```
 
-- Keep the standalone binary at `~/.local/bin/mise` as the single owner (it supports `mise self-update`; `min_version = 2026.11.1` in both mise configs is only a compatibility floor for version-4 lockfiles and sidecars). A second copy from Homebrew or apt can bind shell activation to the wrong binary.
+- Keep the standalone binary at `~/.local/bin/mise` as the single owner (it supports `mise self-update`; `min_version = 2026.11.15` in both mise configs is only a compatibility floor for version-5 lockfiles and sidecars). A second copy from Homebrew or apt can bind shell activation to the wrong binary.
 - Name repository tools explicitly; a bare `mise install --locked` also loads the global configuration and installs every host-wide tool.
 - On macOS, `reference/.zshenv` adds `~/dotfiles/commands` to `PATH` when present.
 
