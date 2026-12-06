@@ -468,6 +468,89 @@ def scan_secrets(repo_root: Path) -> tuple[int, str]:
         return completed.returncode, output
 
 
+ZERO_SHA = "0" * 40
+
+
+def _commit_reachable(repo_root: Path, rev: str) -> bool:
+    if not rev or set(rev) == {"0"}:
+        return False
+    r = subprocess.run(
+        ["git", "-C", str(repo_root), "cat-file", "-e", f"{rev}^{{commit}}"],
+        check=False,
+        capture_output=True,
+    )
+    return r.returncode == 0
+
+
+def scan_push_secrets(
+    repo_root: Path,
+    *,
+    from_ref: str | None = None,
+    to_ref: str | None = None,
+    remote_name: str | None = None,
+) -> tuple[int, str]:
+    """Scan commits about to be pushed using prek PRE_COMMIT_*_REF semantics."""
+    if to_ref is None:
+        to_ref = os.environ.get("PRE_COMMIT_TO_REF", "").strip()
+    if from_ref is None:
+        from_ref = os.environ.get("PRE_COMMIT_FROM_REF", "").strip()
+    if remote_name is None:
+        remote_name = os.environ.get("PRE_COMMIT_REMOTE_NAME", "").strip()
+
+    # Manual/unscoped invocation falls back to full tracked working-tree scan.
+    if not to_ref:
+        return scan_secrets(repo_root)
+    # Branch deletion pushes no commits.
+    if to_ref == ZERO_SHA or set(to_ref) == {"0"}:
+        return 0, ""
+
+    if _commit_reachable(repo_root, from_ref):
+        rev_range = f"{from_ref}..{to_ref}"
+    elif remote_name:
+        probe = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "rev-list",
+                "--max-count=1",
+                to_ref,
+                "--not",
+                f"--remotes={remote_name}",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if probe.returncode == 0 and not probe.stdout.strip():
+            return 0, ""
+        rev_range = f"{to_ref} --not --remotes={remote_name}"
+    else:
+        rev_range = to_ref
+
+    gitleaks = _resolve_gitleaks()
+    cmd = [
+        gitleaks,
+        "git",
+        "--no-banner",
+        "--redact",
+        "--verbose",
+        f"--log-opts={rev_range} --diff-merges=first-parent",
+    ]
+    config = repo_root / ".gitleaks.toml"
+    if config.is_file():
+        cmd.extend(["--config", str(config)])
+    completed = subprocess.run(
+        cmd,
+        cwd=repo_root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    output = (completed.stdout + completed.stderr).strip()
+    return completed.returncode, output
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Repository lint, shell, and secret gates."
@@ -480,6 +563,10 @@ def main(argv: list[str] | None = None) -> int:
         "shell", help="Check shell scripts with zsh -n, bash -n, and shellcheck."
     )
     sub.add_parser("secrets", help="Scan tracked working-tree files with gitleaks.")
+    sub.add_parser(
+        "secrets-push",
+        help="Scan pre-push commit range with gitleaks (uses PRE_COMMIT_*_REF).",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -493,7 +580,10 @@ def main(argv: list[str] | None = None) -> int:
             for msg in errors:
                 print(f"ERROR   {msg}", file=sys.stderr)
             return 1 if errors else 0
-        rc, output = scan_secrets(REPO_ROOT)
+        if args.command == "secrets-push":
+            rc, output = scan_push_secrets(Path.cwd())
+        else:
+            rc, output = scan_secrets(REPO_ROOT)
         if output:
             print(output, file=sys.stderr if rc != 0 else sys.stdout)
         return rc

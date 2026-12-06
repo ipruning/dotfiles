@@ -14,7 +14,7 @@ import pytest
 from ruamel.yaml import YAML
 
 from scripts.common import REPO_ROOT
-from scripts.lint import lint_repo, lint_shell, scan_secrets
+from scripts.lint import lint_repo, lint_shell, scan_push_secrets, scan_secrets
 
 
 def _init_git_repo(root: Path) -> None:
@@ -201,6 +201,74 @@ def test_scan_secrets_clean_and_catches_tracked_only(tmp_path: Path) -> None:
     rc_leak, out_leak = scan_secrets(repo)
     assert rc_leak != 0
     assert "clean.txt" in out_leak
+
+
+def test_scan_push_secrets_handles_delete_add_delete_and_new_branch(
+    tmp_path: Path,
+) -> None:
+    if shutil.which("gitleaks") is None:
+        pytest.skip("gitleaks not installed")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    fake_pat = "ghp_" + "B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9"
+
+    (repo / "app.txt").write_text("base\n")
+    subprocess.run(["git", "add", "app.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, check=True)
+    base_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+    # Simulate remote tracking ref at base_sha.
+    subprocess.run(
+        ["git", "update-ref", "refs/remotes/origin/main", base_sha],
+        cwd=repo,
+        check=True,
+    )
+
+    # Branch deletion (all-zero TO_REF) exits 0 immediately.
+    rc_del, _ = scan_push_secrets(
+        repo, from_ref=base_sha, to_ref="0" * 40, remote_name="origin"
+    )
+    assert rc_del == 0
+
+    # Add secret then delete it in next commit (net tree diff == empty): MUST be caught!
+    (repo / "app.txt").write_text(f"TOKEN={fake_pat}\n")
+    subprocess.run(["git", "commit", "-q", "-am", "add secret"], cwd=repo, check=True)
+    (repo / "app.txt").write_text("base\n")
+    subprocess.run(["git", "commit", "-q", "-am", "rm secret"], cwd=repo, check=True)
+    head_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+    rc_range, out_range = scan_push_secrets(
+        repo, from_ref=base_sha, to_ref=head_sha, remote_name="origin"
+    )
+    assert rc_range != 0
+    assert "app.txt" in out_range
+
+    # New branch push (all-zero FROM_REF) with remote_name scans unpushed commits only.
+    rc_new, out_new = scan_push_secrets(
+        repo, from_ref="0" * 40, to_ref=head_sha, remote_name="origin"
+    )
+    assert rc_new != 0
+    assert "app.txt" in out_new
+
+    # Already-pushed ref (nothing unpushed relative to origin) exits 0 cleanly.
+    rc_noop, _ = scan_push_secrets(
+        repo, from_ref="0" * 40, to_ref=base_sha, remote_name="origin"
+    )
+    assert rc_noop == 0
 
 
 def test_commands_readme_and_bootstrap_docs() -> None:

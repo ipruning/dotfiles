@@ -10,6 +10,15 @@ stages = ["pre-commit"]
 pass_filenames = false
 
 [[repos.hooks]]
+id = "gitleaks-push"
+name = "Gitleaks push range"
+entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked python -m scripts.lint secrets-push"
+language = "system"
+stages = ["pre-push"]
+pass_filenames = false
+always_run = true
+
+[[repos.hooks]]
 id = "ruff-check"
 name = "Ruff lint"
 entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked ruff check --force-exclude"
