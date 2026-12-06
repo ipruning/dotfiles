@@ -1,17 +1,11 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.11"
-# dependencies = [
-#     "typer==0.29.3",
-# ]
-# ///
+#!/usr/bin/python3
+from __future__ import annotations
+
+import argparse
 import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
-
-import typer
 
 
 @dataclass
@@ -43,36 +37,34 @@ def extract_message_text(content: list[dict]) -> str:
 def format_response_item(payload: dict) -> str | None:
     ptype = payload.get("type")
 
-    match ptype:
-        case "message":
-            role = payload.get("role", "")
-            content = payload.get("content", [])
-            text = (
-                extract_message_text(content)
-                if isinstance(content, list)
-                else str(content)
-            )
-            if not text.strip():
-                return None
-            return format_tag(f"message_{role}", text)
-
-        case "reasoning":
-            summary = payload.get("summary", [])
-            text = "\n".join(s.get("text", "") for s in summary if s.get("text"))
-            if not text:
-                return None
-            return format_tag("reasoning", text)
-
-        case "function_call":
-            return format_tag(
-                "function_call",
-                payload.get("arguments", ""),
-                name=payload.get("name", ""),
-                call_id=payload.get("call_id", ""),
-            )
-
-        case _:
+    if ptype == "message":
+        role = payload.get("role", "")
+        content = payload.get("content", [])
+        text = (
+            extract_message_text(content)
+            if isinstance(content, list)
+            else str(content)
+        )
+        if not text.strip():
             return None
+        return format_tag(f"message_{role}", text)
+
+    if ptype == "reasoning":
+        summary = payload.get("summary", [])
+        text = "\n".join(s.get("text", "") for s in summary if s.get("text"))
+        if not text:
+            return None
+        return format_tag("reasoning", text)
+
+    if ptype == "function_call":
+        return format_tag(
+            "function_call",
+            payload.get("arguments", ""),
+            name=payload.get("name", ""),
+            call_id=payload.get("call_id", ""),
+        )
+
+    return None
 
 
 def parse_file(path: Path) -> ParseResult | ParseError:
@@ -121,41 +113,49 @@ def resolve_input(path: Path) -> list[Path] | ParseError:
     return ParseError(path, "not a file or directory")
 
 
-def main(
-    path: Annotated[
-        Path,
-        typer.Argument(help="Path to JSONL file or directory containing .jsonl files"),
-    ],
-    output: Annotated[
-        Path | None,
-        typer.Option("-o", "--output", help="Output file path. Defaults to stdout."),
-    ] = None,
-) -> None:
+def main(argv: list[str] | None = None) -> None:
     """Export Codex CLI session logs to XML-like tagged text."""
-    resolved = resolve_input(path)
+    parser = argparse.ArgumentParser(
+        prog="get-codex-dump",
+        description="Export Codex CLI session logs to XML-like tagged text.",
+    )
+    parser.add_argument(
+        "path",
+        type=Path,
+        help="Path to JSONL file or directory containing .jsonl files",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Output file path. Defaults to stdout.",
+    )
+    args = parser.parse_args(argv)
+    resolved = resolve_input(args.path)
     if isinstance(resolved, ParseError):
-        typer.echo(f"Error: {resolved.path}: {resolved.reason}", err=True)
-        raise typer.Exit(1)
+        print(f"Error: {resolved.path}: {resolved.reason}", file=sys.stderr)
+        sys.exit(1)
 
     all_items: list[str] = []
     for file_path in resolved:
         result = parse_file(file_path)
         if isinstance(result, ParseError):
-            typer.echo(f"Warning: {result.path}: {result.reason}", err=True)
+            print(f"Warning: {result.path}: {result.reason}", file=sys.stderr)
             continue
         all_items.extend(result.items)
 
     if not all_items:
-        typer.echo("No response items found.", err=True)
-        raise typer.Exit(1)
+        print("No response items found.", file=sys.stderr)
+        sys.exit(1)
 
     result = "\n".join(all_items)
-    if output:
-        output.write_text(result)
-        typer.echo(f"Exported to {output}", err=True)
+    if args.output:
+        args.output.write_text(result)
+        print(f"Exported to {args.output}", file=sys.stderr)
     else:
         sys.stdout.write(result)
 
 
 if __name__ == "__main__":
-    typer.run(main)
+    main()

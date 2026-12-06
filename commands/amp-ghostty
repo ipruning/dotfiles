@@ -1,7 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.11"
-# ///
+#!/usr/bin/python3
 """Open a three-pane Ghostty dev layout.
 
   ┌──────────┬──────────┐

@@ -1,28 +1,14 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.11"
-# dependencies = [
-#     "loguru==0.8.0",
-#     "rich==15.0.0",
-# ]
-# ///
+#!/usr/bin/python3
+from __future__ import annotations
 
 import os
 import re
 import subprocess
 import sys
 
-from loguru import logger
-from rich.console import Console
-from rich.text import Text
 
-logger.remove()
-logger.add(
-    sys.stderr,
-    format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level}</level> | <level>{message}</level>",
-    level="INFO",
-    colorize=True,
-)
+def _log(level: str, message: str) -> None:
+    print(f"{level} | {message}", file=sys.stderr)
 
 FILE_REGEX = re.compile(r"(?:^|(?<=\s))(file://[^\n\r<>]+|~[^\n\r<>]+|/[^\n\r<>]+)")
 
@@ -224,48 +210,38 @@ def extract_items(text: str) -> dict[str, str]:
 
 def open_item(item: str, kind: str) -> None:
     if kind == "URL":
-        logger.info(f"Opening URL: {item}")
+        _log("INFO", f"Opening URL: {item}")
         subprocess.run(["open", item], check=True)
     elif kind == "UUID":
-        logger.info(f"Copying UUID to clipboard: {item}")
+        _log("INFO", f"Copying UUID to clipboard: {item}")
         subprocess.run(["pbcopy"], input=item, text=True, check=True)
     elif kind == "CMD":
-        logger.info(f"Copying command to clipboard: {item}")
+        _log("INFO", f"Copying command to clipboard: {item}")
         subprocess.run(["pbcopy"], input=item, text=True, check=True)
     else:
-        logger.info(f"Opening file/path: {item}")
+        _log("INFO", f"Opening file/path: {item}")
         subprocess.run(["open", item], check=True)
 
 
 def fuzzy_select_items(items_dict: dict[str, str]) -> None:
     if not items_dict:
-        logger.info("No supported links, paths, UUIDs, or commands found.")
+        _log("INFO", "No supported links, paths, UUIDs, or commands found.")
         return
 
-    console = Console()
+    color_map = {
+        "URL": URL_COLOR,
+        "CMD": CMD_COLOR,
+        "UUID": UUID_COLOR,
+    }
+    use_color = sys.stdout.isatty()
     for item, kind in sorted(items_dict.items(), key=lambda x: (x[1], x[0])):
-        text_obj = Text()
-        if kind == "URL":
-            text_obj.append(item, style="cyan")
-        elif kind == "CMD":
-            text_obj.append(item, style="yellow")
-        elif kind == "UUID":
-            text_obj.append(item, style="magenta")
-        else:
-            text_obj.append(item, style="green")
-        console.print(text_obj)
+        color = color_map.get(kind, PATH_COLOR)
+        print(f"{color}{item}{RESET}" if use_color else item)
 
-    lines_for_fzf = []
-    for item in items_dict:
-        if items_dict[item] == "URL":
-            color = URL_COLOR
-        elif items_dict[item] == "UUID":
-            color = UUID_COLOR
-        elif items_dict[item] == "CMD":
-            color = CMD_COLOR
-        else:
-            color = PATH_COLOR
-        lines_for_fzf.append(f"{color}{item}{RESET}")
+    lines_for_fzf = [
+        f"{color_map.get(kind, PATH_COLOR)}{item}{RESET}"
+        for item, kind in items_dict.items()
+    ]
 
     process = subprocess.run(
         ["fzf", "--ansi"],
@@ -284,7 +260,7 @@ def fuzzy_select_items(items_dict: dict[str, str]) -> None:
         open_item(selected_clean, items_dict[selected_clean])
         return
 
-    logger.error(f"No matching item found for selection: '{selected_clean}'")
+    _log("ERROR", f"No matching item found for selection: '{selected_clean}'")
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -52,7 +52,9 @@ repository root is `DOTFILES_ROOT` in shell and `repo_root` in Python.
   live outside the repository.
 - Shell is only a thin wrapper: at most 20 lines, no arrays, and no string
   processing (`${var%…}`, `${var//…}`, `=~`, sed, awk, tr, cut). Anything more
-  is a `uv run --script` Python command. Exception: the Orb bootstrap
+  is a Python command (`#!/usr/bin/python3` when stdlib-only and Python 3.9+
+  compatible for fast startup, or `uv run --script` with PEP 723 metadata when
+  third-party packages are needed). Exception: the Orb bootstrap
   `.agents/setup` installs mise before mise, uv, or a managed Python exist, so
   it stays Bash (as do `.agents/resume` and the sourced
   `.agents/environment.bash`).

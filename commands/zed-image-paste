@@ -1,7 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.11"
-# ///
+#!/usr/bin/python3
 """Save a clipboard PNG next to a Zed Markdown file and copy its Markdown link."""
 
 from __future__ import annotations

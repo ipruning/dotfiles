@@ -4,12 +4,14 @@ Start with the linked source or `<command> --help`, not a bare invocation:
 several commands immediately launch an editor, application, or session, or write
 files and the clipboard. Help does not perform those command actions.
 
-Python commands use `uv run --script` shebangs with inline dependencies. That
-launcher may download tools/dependencies and write caches even for help. For
-discovery without provisioning, read the source, or use an already-provisioned
-Python interpreter with the declared dependencies. Shell commands require Bash;
-their help does not require the optional tools listed below. Other dependencies
-are never installed by these commands. Prefer `--help` (Typer commands need not
+Stdlib-only Python commands use `#!/usr/bin/python3` for fast cold starts and
+require no provisioning. Commands with third-party dependencies use
+`uv run --script` shebangs with PEP 723 inline dependencies; that launcher may
+download tools/dependencies and write caches even for help. For discovery
+without provisioning, read the source, or use an already-provisioned Python
+interpreter with the declared dependencies. Shell commands require Bash; their
+help does not require the optional tools listed below. Other dependencies are
+never installed by these commands. Prefer `--help` (Typer commands need not
 support `-h`).
 
 Effects below describe normal execution, not help. **Interactive** commands can
@@ -25,9 +27,9 @@ are authoritative for options.
 | [d](d) | Open Docker manager | lazydocker, Docker access; delegated options: `lazydocker --help` | Interactive; can mutate Docker resources |
 | [dateutc](dateutc) | Print UTC timestamp | date | Read-only; stdout |
 | [g](g) | Open Git manager | lazygit, Git; delegated options: `lazygit --help` | Interactive; can mutate Git state/files |
-| [get-codex-dump](get-codex-dump) | Export Codex logs as tagged text | typer | Read logs; stdout or write chosen output file |
+| [get-codex-dump](get-codex-dump) | Export Codex logs as tagged text | Python standard library | Read logs; stdout or write chosen output file |
 | [get-transcript](get-transcript) | Fetch a YouTube transcript | youtube-transcript-api, network | Network read; stdout |
-| [`link`](link) | Select links, paths, UUIDs, or resume commands from text | loguru, rich, fzf; optional Zellij screen; macOS open or pbcopy for selected action | Read stdin/screen; interactive selection then open a path/URL or copy a UUID/command to clipboard |
+| [`link`](link) | Select links, paths, UUIDs, or resume commands from text | fzf; optional Zellij screen; macOS open or pbcopy for selected action | Read stdin/screen; interactive selection then open a path/URL or copy a UUID/command to clipboard |
 | [o](o) | Open a path or URL | macOS open or Linux xdg-open | Interactive/UI; may launch an application |
 | [p](p) | Print clipboard text | pbpaste, wl-paste, xclip, or getclip | Read clipboard; stdout |
 | [pi-session-export](pi-session-export) | Convert Pi exports to raw and turns JSONL | Python standard library | Read input; write output JSONL files/directories |

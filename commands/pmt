@@ -1,7 +1,5 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.11"
-# ///
+#!/usr/bin/python3
+from __future__ import annotations
 
 import os
 import sys

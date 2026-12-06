@@ -1,7 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.11"
-# ///
+#!/usr/bin/python3
 """Format Chinese plain text. This command is not Markdown-safe."""
 
 from __future__ import annotations
@@ -125,7 +122,7 @@ def format_text(text: str, options: Options) -> str:
             formatted_joined = _run_autocorrect(joined)
             pieces = formatted_joined.split(delimiter)
             if len(pieces) == len(target_indices):
-                for idx, piece in zip(target_indices, pieces, strict=True):
+                for idx, piece in zip(target_indices, pieces):
                     parts[idx] = piece
             else:
                 for idx in target_indices:

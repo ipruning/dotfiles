@@ -1453,3 +1453,25 @@ def test_rex_osc7501_wrap_exits_127_on_missing_command() -> None:
     )
     assert completed.returncode == 127
     assert "Traceback" not in completed.stderr
+
+
+def test_stdlib_python_commands_parse_at_python39_and_run_help_directly() -> None:
+    stdlib_commands = sorted(
+        path
+        for path in BIN.iterdir()
+        if path.is_file()
+        and os.access(path, os.X_OK)
+        and path.read_text(errors="replace").startswith("#!/usr/bin/python3\n")
+    )
+    assert len(stdlib_commands) == 11
+    for path in stdlib_commands:
+        ast.parse(path.read_text(), filename=str(path), feature_version=(3, 9))
+        completed = subprocess.run(
+            [str(path), "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        assert completed.returncode == 0, f"{path.name}: {completed.stderr}"
+        assert "usage:" in completed.stdout.lower(), path.name

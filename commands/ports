@@ -1,7 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.11"
-# ///
+#!/usr/bin/python3
 """List listening sockets once, or watch them with viddy when explicitly asked."""
 
 from __future__ import annotations

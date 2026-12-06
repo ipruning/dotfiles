@@ -1,7 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.11"
-# ///
+#!/usr/bin/python3
 """Create or attach to a Pi tmux session for the current directory."""
 
 from __future__ import annotations
