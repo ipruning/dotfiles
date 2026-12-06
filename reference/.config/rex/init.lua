@@ -1,10 +1,10 @@
--- Custom resume trust rules for AI CLIs not built into Rex.
--- Claude Code, Codex, OpenCode, Pi, Crush, Gemini, Copilot, and Vibe are built in.
+-- Rex configuration managed by dotfiles.
+-- Split into modules beside this file; host-only overrides belong in local.lua.
 
-rex.set("resume.trust.agy", {
-  command = { "agy", "--resume", rex.match.uuid },
-})
+require("resume")
+require("actions")
+require("keys")
 
-rex.set("resume.trust.amp", {
-  command = { "amp", "threads", "continue", rex.match.uuid { prefix = "T-" } },
-})
+-- Optional untracked per-host file (~/.config/rex/local.lua) for private
+-- rex.host declarations or host-specific overrides.
+pcall(require, "local")
