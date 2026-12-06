@@ -44,7 +44,9 @@ def main() -> int:
     print(f"Editing {file}", flush=True)
 
     visual, editor = os.environ.get("VISUAL", ""), os.environ.get("EDITOR", "")
-    candidates = [value for value in (visual, editor if editor != visual else "") if value]
+    candidates = [
+        value for value in (visual, editor if editor != visual else "") if value
+    ]
     for candidate in (*candidates, *FALLBACK_EDITORS):
         if command := editor_command(candidate):
             os.execv(command[0], [*command, file])

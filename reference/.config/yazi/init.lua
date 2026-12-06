@@ -1,9 +1,9 @@
-require("full-border"):setup {
-    set = "rounded",
-}
+require("full-border"):setup({
+  set = "rounded",
+})
 
 require("starship"):setup()
 
-require("git"):setup {
-	order = 1500,
-}
+require("git"):setup({
+  order = 1500,
+})

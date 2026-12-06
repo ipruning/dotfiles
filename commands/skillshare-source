@@ -6,6 +6,8 @@
 #     "ruamel-yaml==0.19.1",
 #     "typer==0.29.3",
 # ]
+# [tool.uv]
+# exclude-newer = "3 days"
 # ///
 # TODO(cleanup): trigger=fact:skillshare provides a config-set command; action=drop the ruamel-yaml dependency and write config through skillshare itself
 # ruamel.yaml is only needed because _set_source() must rewrite config.yaml directly.
@@ -118,7 +120,7 @@ def _atomic_write_text(destination: Path, contents: str) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         temporary.chmod(mode)
-        os.replace(temporary, destination)
+        temporary.replace(destination)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -155,6 +157,7 @@ def _skillshare_json(*args: str) -> dict | list:
         ["skillshare", *args, "--global", "--json"],
         capture_output=True,
         text=True,
+        check=False,
     )
     if result.returncode != 0:
         error_console.print(f"[red]skillshare {' '.join(args)} failed[/red]")
@@ -241,14 +244,14 @@ def _managed_skill_paths(source_dir: Path) -> set[str]:
 def _iter_skill_files(source_dir: Path):
     for skill_file in sorted(source_dir.glob("**/SKILL.md")):
         rel_file = skill_file.relative_to(source_dir)
-        if any(part.startswith(".") or part.startswith("_") for part in rel_file.parts):
+        if any(part.startswith((".", "_")) for part in rel_file.parts):
             continue
         yield skill_file
 
 
 def _skill_frontmatter(skill_file: Path) -> dict | None:
     text = skill_file.read_text()
-    match = re.match(r"\A---\n(.*?)\n---\n", text, re.S)
+    match = re.match(r"\A---\n(.*?)\n---\n", text, re.DOTALL)
     if not match:
         return None
 
@@ -277,9 +280,7 @@ def _default_skillshare_target_dir() -> Path:
     error_console.print(
         "[red]Skillshare config has no usable targets.universal.skills.path[/red]"
     )
-    error_console.print(
-        "[dim]Configure that target or pass --target explicitly.[/dim]"
-    )
+    error_console.print("[dim]Configure that target or pass --target explicitly.[/dim]")
     raise typer.Exit(1)
 
 
@@ -533,7 +534,7 @@ def exec_cmd(
     restore_failed = False
     try:
         try:
-            result = subprocess.run(cmd)
+            result = subprocess.run(cmd, check=False)
             child_status = result.returncode
         except OSError as error:
             child_error = error
@@ -633,14 +634,12 @@ def _doctor_report() -> dict:
     checks = []
 
     def add_check(section: str, label: str, ok: bool, detail: str) -> None:
-        checks.append(
-            {
-                "section": section,
-                "label": label,
-                "ok": ok,
-                "detail": detail,
-            }
-        )
+        checks.append({
+            "section": section,
+            "label": label,
+            "ok": ok,
+            "detail": detail,
+        })
 
     config_exists = SKILLSHARE_CFG.exists()
     add_check("environment", "Config", config_exists, str(SKILLSHARE_CFG))
@@ -674,14 +673,12 @@ def _doctor_report() -> dict:
         ok = p.is_dir()
         add_check("sources", sname, ok, spath)
         skill_count = sum(1 for _ in _iter_skill_files(p)) if ok else 0
-        source_details.append(
-            {
-                "name": sname,
-                "path": spath,
-                "ok": ok,
-                "skill_count": skill_count,
-            }
-        )
+        source_details.append({
+            "name": sname,
+            "path": spath,
+            "ok": ok,
+            "skill_count": skill_count,
+        })
 
     add_check("tools", "skillshare", has_skillshare, "required")
 
@@ -746,8 +743,7 @@ def doctor(
     if report["error_count"]:
         console.print(f"[red]{report['error_count']} error(s) found[/red]")
         raise typer.Exit(1)
-    else:
-        console.print("[green]All checks passed[/green]")
+    console.print("[green]All checks passed[/green]")
 
 
 if __name__ == "__main__":

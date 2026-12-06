@@ -1,7 +1,5 @@
 """Synchronize global mise config/lock safely, install locked tools, and reshim."""
 
-from __future__ import annotations
-
 import argparse
 import json
 import subprocess

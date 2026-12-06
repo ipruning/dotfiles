@@ -1,7 +1,5 @@
 """Behavioral tests for Rex wrappers, statusline cache, watch.lua, and actions.lua."""
 
-from __future__ import annotations
-
 import importlib.util
 import json
 import os

@@ -128,7 +128,9 @@ class MaxfilesLifecycleTest(unittest.TestCase):
             "FAKE_STATE": str(self.state),
         }
         self.installed_bin = self.root / "usr/local/bin/macos-maxfiles"
-        self.plist = self.root / "Library/LaunchDaemons/com.ipruning.limit.maxfiles.plist"
+        self.plist = (
+            self.root / "Library/LaunchDaemons/com.ipruning.limit.maxfiles.plist"
+        )
 
     def cli(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -175,7 +177,9 @@ class MaxfilesLifecycleTest(unittest.TestCase):
         completed = self.cli("install")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertRegex(completed.stdout, r'^ready="true" ')
-        self.assertFalse(self.installed_bin.exists() or self.plist.exists() or self.loaded())
+        self.assertFalse(
+            self.installed_bin.exists() or self.plist.exists() or self.loaded()
+        )
 
     def test_install_verifies_limits_and_status_reports_them(self) -> None:
         self.inject("use-unlimited")
@@ -185,7 +189,11 @@ class MaxfilesLifecycleTest(unittest.TestCase):
         self.assertTrue(os.access(self.installed_bin, os.X_OK) and self.plist.is_file())
         self.assertTrue(self.loaded())
         self.assertEqual(self.limits(), "8192 unlimited")
-        subprocess.run(["/usr/bin/plutil", "-lint", str(self.plist)], check=True, capture_output=True)
+        subprocess.run(
+            ["/usr/bin/plutil", "-lint", str(self.plist)],
+            check=True,
+            capture_output=True,
+        )
 
         healthy = self.cli("status", "--json")
         self.assertEqual(healthy.returncode, 0, healthy.stdout)
@@ -196,7 +204,9 @@ class MaxfilesLifecycleTest(unittest.TestCase):
         self.assertEqual(low.returncode, 1)
         report = json.loads(low.stdout)
         self.assertFalse(report["limits_satisfied"])
-        self.assertEqual((report["soft_limit"], report["hard_limit"]), ("1024", "65536"))
+        self.assertEqual(
+            (report["soft_limit"], report["hard_limit"]), ("1024", "65536")
+        )
 
     def test_bootstrap_failure_restores_files_modes_and_limits(self) -> None:
         self.install()
@@ -223,7 +233,9 @@ class MaxfilesLifecycleTest(unittest.TestCase):
         self.install()
         preview = self.cli("uninstall")
         self.assertRegex(preview.stdout, r'^planned="true"')
-        self.assertTrue(self.installed_bin.exists() and self.plist.exists() and self.loaded())
+        self.assertTrue(
+            self.installed_bin.exists() and self.plist.exists() and self.loaded()
+        )
 
         completed = self.cli("uninstall", "--apply")
         self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -231,7 +243,9 @@ class MaxfilesLifecycleTest(unittest.TestCase):
             completed.stdout,
             'installed="false" loaded="false" effective_until_reboot="true"\n',
         )
-        self.assertFalse(self.installed_bin.exists() or self.plist.exists() or self.loaded())
+        self.assertFalse(
+            self.installed_bin.exists() or self.plist.exists() or self.loaded()
+        )
 
     def test_failed_install_restores_a_prior_symlink(self) -> None:
         self.install()
@@ -239,19 +253,23 @@ class MaxfilesLifecycleTest(unittest.TestCase):
         self.installed_bin.symlink_to(CLI)
         self.failed_install("fail-bootstrap")
         self.assertTrue(self.installed_bin.is_symlink())
-        self.assertEqual(os.readlink(self.installed_bin), str(CLI))
+        self.assertEqual(str(self.installed_bin.readlink()), str(CLI))
 
     def test_unverified_limit_rollback_keeps_backups(self) -> None:
         self.install()
         completed = self.failed_install("fail-bootstrap", "fail-limit-restore")
-        self.assertIn("rollback failed: effective-limits; backups kept at ", completed.stderr)
+        self.assertIn(
+            "rollback failed: effective-limits; backups kept at ", completed.stderr
+        )
         self.assertTrue(self.kept_backup(completed.stderr).is_dir())
 
     def test_failed_file_restore_keeps_backups(self) -> None:
         self.install()
         completed = self.failed_install("fail-bootstrap", "fail-restore")
         backup = self.kept_backup(completed.stderr)
-        self.assertTrue((backup / "executable").is_file() and (backup / "plist").is_file())
+        self.assertTrue(
+            (backup / "executable").is_file() and (backup / "plist").is_file()
+        )
 
     def test_removal_failure_restores_files_and_loaded_state(self) -> None:
         self.install()
@@ -267,7 +285,12 @@ class MaxfilesLifecycleTest(unittest.TestCase):
         self.assertEqual(self.cli("version").stdout, "macos-maxfiles 3.0.0\n")
         self.assertIn("Usage: macos-maxfiles COMMAND", self.cli("--help").stdout)
         self.assertEqual(self.cli().returncode, 2)
-        for args in (["bogus"], ["install", "--json"], ["status", "--apply"], ["version", "x"]):
+        for args in (
+            ["bogus"],
+            ["install", "--json"],
+            ["status", "--apply"],
+            ["version", "x"],
+        ):
             completed = self.cli(*args)
             self.assertEqual(completed.returncode, 2, args)
             self.assertEqual(completed.stdout, "")
@@ -278,7 +301,9 @@ def _run_parallel() -> int:
     started = time.monotonic()
     tests = [
         test
-        for group in unittest.defaultTestLoader.loadTestsFromTestCase(MaxfilesLifecycleTest)
+        for group in unittest.defaultTestLoader.loadTestsFromTestCase(
+            MaxfilesLifecycleTest
+        )
         for test in ([group] if isinstance(group, unittest.TestCase) else group)
     ]
 

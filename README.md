@@ -34,7 +34,7 @@ export PATH="$HOME/.local/bin:$PATH"
 git clone https://github.com/ipruning/dotfiles.git ~/dotfiles
 cd ~/dotfiles
 mise trust
-mise install --locked actionlint gitleaks prek python rumdl shellcheck tombi uv zizmor
+mise install --locked actionlint gitleaks prek python rumdl shellcheck stylua tombi uv zizmor
 mise exec -- uv sync --locked
 mise run mise-sync
 mise run mise-sync -- --apply
@@ -57,7 +57,7 @@ mise_path = "/usr/bin/mise"
 
 ## Development checks
 
-`mise run verify` is the gate for local work and GitHub Actions (Linux x64 and macOS ARM64): `format` (check-only: Ruff, tombi, rumdl), `lint`, `secrets` (`gitleaks`), `shell`, `typecheck` (`ty`), `test` (`pytest`), `test-services` (macOS only), and `workflows` (`actionlint`, `zizmor`). CI installs `luajit` for Rex Lua behavioral tests (skipped locally when `luajit`/`lua` is absent) and fails if verification changes any file. Amp Orbs provision through `.agents/setup` and check offline with `.agents/resume`; they never apply host configuration.
+`mise run verify` is the gate for local work and GitHub Actions (Linux x64 and macOS ARM64): `format` (check-only: Ruff across all tracked Python files except frozen `macos-session-health`, StyLua, tombi, rumdl), `lint`, `secrets` (`gitleaks`), `shell`, `typecheck` (`ty`), `test` (`pytest`), `test-services` (macOS only), and `workflows` (`actionlint`, `zizmor`). CI installs `luajit` for Rex Lua behavioral tests (skipped locally when `luajit`/`lua` is absent) and fails if verification changes any file. Amp Orbs provision through `.agents/setup` and check offline with `.agents/resume`; they never apply host configuration.
 
 - `lint` inspects repository paths, `manifest.toml`, mise alias uniqueness, and dangling symlinks with the same result on every host.
 - `secrets` scans every tracked working-tree file via `gitleaks dir` in an isolated temp directory; GitHub Actions also scans the PR/push commit range with `gitleaks git`.
@@ -125,7 +125,7 @@ Tool owners:
 ## Host health and doctor
 
 - `check` reports required executables (`git`, `mise`, `uv`, `python`), canonical mise and shim targets, private Git identity and permissions, host-bound paths, dangling repo links, Skillshare YAML, macOS services (`macos-maxfiles`, `macos-session-health`, `cursoruiviewservice-watchdog`), and (on managed hosts) optional tools and `generated/functions`.
-- `doctor` adds `lint`, `diff`, `rex` config diagnostics when `rex` is installed, and external read-only probes (`mise doctor`, `brew doctor`, `gh auth status`); it skips `skillshare doctor`, which can write.
+- `doctor` adds `lint`, `diff`, `rex` config diagnostics when `rex` is installed, non-blocking vulnerability audits (`mise audit --json`, `uv audit --locked`), and external read-only probes (`mise doctor`, `brew doctor`, `gh auth status`); it skips `skillshare doctor`, which can write.
 - `clean` previews `mise prune`, `brew autoremove`, and `brew cleanup`, and runs them only with `--apply`.
 
 ## Host updates

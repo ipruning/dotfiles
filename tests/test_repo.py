@@ -1,7 +1,5 @@
 """Repository integrity, lockfile, lint, shell, and secret-scan invariants."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 import os

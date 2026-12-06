@@ -1,7 +1,5 @@
 """Shared primitives: paths, host policy, canonical mise, and bounded subprocesses."""
 
-from __future__ import annotations
-
 import os
 import shlex
 import shutil

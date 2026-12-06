@@ -1,7 +1,5 @@
 """Manifest sync (diff, restore, adopt) and HostPolicy safety invariants."""
 
-from __future__ import annotations
-
 import os
 import subprocess
 from pathlib import Path
@@ -337,7 +335,14 @@ def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     for name, body in (
-        ("mise", "#!/bin/sh\nexit 1\n"),
+        (
+            "mise",
+            '#!/bin/sh\nif [ "$1" = "audit" ]; then\n  printf \'%s\\n\' \'{"vulnerabilities":[{"tool":"gitleaks","version":"8.30.1","id":"CVE-2026-99999","severity":"medium","fixed":[],"summary":"demo advisory"}]}\'\n  exit 1\nfi\nexit 1\n',
+        ),
+        (
+            "uv",
+            '#!/bin/sh\nif [ "$1" = "audit" ]; then\n  printf \'%s\\n\' \'{"vulnerabilities":[{"name":"demo-pkg","version":"1.0.0","id":"GHSA-demo"}],"adverse_statuses":[]}\'\n  exit 1\nfi\nexit 0\n',
+        ),
         (
             "rex",
             '#!/bin/sh\nprintf \'%s\\n\' \'{"settings_incomplete":true,"diagnostics":[{"severity":"warning","source":"init.lua:1","message":"bad flag"}],"resume_rules_omitted":[{"name":"copilot","reason":"removed"},{"name":"claude","reason":"mistake"}]}\'\nexit 0\n',
@@ -376,6 +381,11 @@ def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(
     assert "last snapshot status=error" in joined
     assert "last notification delivery error" in joined
     assert "ERROR mise.doctor" in joined
+    assert (
+        "WARN mise.audit: gitleaks@8.30.1 CVE-2026-99999 (medium, fixed=none): demo advisory"
+        in joined
+    )
+    assert "WARN uv.audit: demo-pkg@1.0.0 GHSA-demo" in joined
     assert "ERROR rex.config: init.lua stopped before completing" in joined
     assert "WARN rex.config: init.lua:1: bad flag" in joined
     assert "WARN rex.config: resume rule 'claude' omitted (mistake)" in joined

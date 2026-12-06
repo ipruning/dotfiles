@@ -182,7 +182,14 @@ class WatchdogTest(unittest.TestCase):
             "EXPECTED_EXECUTABLE": EXPECTED_EXECUTABLE,
             **{
                 f"CURSORUIVIEW_WATCHDOG_{name.upper()}_BIN": str(fake_bin / name)
-                for name in ("launchctl", "footprint", "ps", "kill", "osascript", "uname")
+                for name in (
+                    "launchctl",
+                    "footprint",
+                    "ps",
+                    "kill",
+                    "osascript",
+                    "uname",
+                )
             },
         }
         home = self.root / "home"
@@ -191,7 +198,10 @@ class WatchdogTest(unittest.TestCase):
         self.installed_bin = home / ".local/bin/cursoruiviewservice-watchdog"
         self.runtime = support / "cursoruiviewservice-watchdog"
         self.state_file = support / "state.json"
-        self.plist = home / "Library/LaunchAgents/com.ipruning.cursoruiviewservice-watchdog.plist"
+        self.plist = (
+            home
+            / "Library/LaunchAgents/com.ipruning.cursoruiviewservice-watchdog.plist"
+        )
 
     def write(self, name: str, value: object) -> None:
         (self.state / name).write_text(f"{value}\n")
@@ -219,7 +229,9 @@ class WatchdogTest(unittest.TestCase):
             check=False,
             timeout=30,
         )
-        self.assertEqual(completed.returncode, code, completed.stderr or completed.stdout)
+        self.assertEqual(
+            completed.returncode, code, completed.stderr or completed.stdout
+        )
         return json.loads(completed.stdout) if completed.stdout.strip() else {}
 
     def assert_fields(self, document: dict[str, Any], **expected: object) -> None:
@@ -293,13 +305,19 @@ class WatchdogTest(unittest.TestCase):
         )
 
         self.run_cli("run", "--apply")
-        self.assert_fields(self.run_cli("uninstall"), apply=False, result="planned", loaded=True)
+        self.assert_fields(
+            self.run_cli("uninstall"), apply=False, result="planned", loaded=True
+        )
         self.assertTrue(self.installed())
         uninstalled = self.run_cli("uninstall", "--apply")
-        self.assert_fields(uninstalled, operation="uninstall", apply=True, installed=False)
+        self.assert_fields(
+            uninstalled, operation="uninstall", apply=True, installed=False
+        )
         self.assertFalse(self.installed_bin.exists() or self.runtime.exists())
         self.assertFalse(self.plist.exists() or (self.state / "agent-loaded").exists())
-        self.assertTrue(self.state_file.is_file(), "uninstall discarded watchdog history")
+        self.assertTrue(
+            self.state_file.is_file(), "uninstall discarded watchdog history"
+        )
 
     def test_read_only_check_and_run_preview(self) -> None:
         check = self.run_cli("check", code=1)
@@ -316,7 +334,9 @@ class WatchdogTest(unittest.TestCase):
             unresponsive=False,
         )
 
-        self.assert_fields(self.run_cli("run"), apply=False, result="planned", high=True)
+        self.assert_fields(
+            self.run_cli("run"), apply=False, result="planned", high=True
+        )
         self.assertFalse(self.state_file.exists() or self.kill_calls())
 
     def test_early_threshold_recycles_only_after_three_timeouts(self) -> None:
@@ -404,7 +424,11 @@ class WatchdogTest(unittest.TestCase):
 
         recycled = self.run_cli("run", "--apply")
         self.assert_fields(
-            recycled, result="recycled", old_pid=125, new_pid=126, new_footprint_bytes=128 * MIB
+            recycled,
+            result="recycled",
+            old_pid=125,
+            new_pid=126,
+            new_footprint_bytes=128 * MIB,
         )
         self.assertEqual(self.kill_calls(), ["-KILL 123", "-KILL 125"])
 
@@ -423,7 +447,10 @@ class WatchdogTest(unittest.TestCase):
         )
         self.assertEqual(len(self.kill_calls()), 2)
         self.assert_fields(
-            self.run_cli("recycle", "--apply"), apply=True, result="recycled", new_pid=127
+            self.run_cli("recycle", "--apply"),
+            apply=True,
+            result="recycled",
+            new_pid=127,
         )
 
     def test_failures_and_stopped_service(self) -> None:
@@ -442,7 +469,9 @@ class WatchdogTest(unittest.TestCase):
         self.remove("service-running")
         self.assert_fields(self.run_cli("check"), ok=True, running=False, high=False)
 
-    def test_osascript_timeout_counts_as_unresponsive_and_healthy_stays_quiet(self) -> None:
+    def test_osascript_timeout_counts_as_unresponsive_and_healthy_stays_quiet(
+        self,
+    ) -> None:
         self.write("footprint", 128 * MIB)
         first = self.run_cli("run", "--apply")
         self.assertEqual(first["result"], "healthy")
@@ -509,7 +538,9 @@ def _run_parallel() -> int:
     started = time.monotonic()
     tests = [
         test
-        for group in unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+        for group in unittest.defaultTestLoader.loadTestsFromModule(
+            sys.modules[__name__]
+        )
         for test in ([group] if isinstance(group, unittest.TestCase) else group)
     ]
 

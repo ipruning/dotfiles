@@ -1,7 +1,5 @@
 """Mise safety, mise-sync, native updater ownership, process-group kill, and host utils."""
 
-from __future__ import annotations
-
 import os
 import subprocess
 import sys

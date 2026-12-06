@@ -1,7 +1,5 @@
 """Profile interactive Zsh startup time."""
 
-from __future__ import annotations
-
 import argparse
 import itertools
 import os

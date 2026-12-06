@@ -35,6 +35,13 @@ types = ["python"]
 require_serial = true
 
 [[repos.hooks]]
+id = "stylua"
+name = "StyLua format"
+entry = "stylua --check"
+language = "system"
+types = ["lua"]
+
+[[repos.hooks]]
 id = "ty"
 name = "ty typecheck"
 entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked ty check"

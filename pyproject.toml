@@ -27,9 +27,20 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.ruff]
-extend-exclude = ["*.md", "services"]
+extend-exclude = ["*.md", "services/macos-session-health"]
 preview = true
 target-version = "py315"
+
+[tool.ruff.per-file-target-version]
+"commands/autocorrect-text" = "py39"
+"commands/get-transcript" = "py311"
+"commands/pmt" = "py39"
+"commands/ports" = "py39"
+"commands/scratch" = "py39"
+"commands/skillshare-source" = "py311"
+"commands/ttok" = "py311"
+"reference/**" = "py39"
+"services/**" = "py311"
 
 [tool.ruff.lint]
 # Families that find bugs, enforce one idiom, or modernize code. Not selected:
@@ -74,6 +85,10 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# Intentional CJK fullwidth punctuation and curly-quote matching.
+"commands/autocorrect-text" = ["ambiguous-unicode-character-string"]
+# Tiny tty/fd probe loops run under system Python 3.9 (<3.11 try/except model).
+"reference/.config/rex/*.py" = ["try-except-in-loop"]
 # These integration tests assert the child process return code explicitly.
 "tests/test_commands.py" = ["subprocess-run-without-check"]
 # Test doubles mirror the signatures they replace.

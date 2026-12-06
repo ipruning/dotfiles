@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
+
+
+def _expand_path(path: str) -> Path:
+    return Path(os.path.expandvars(str(Path(path).expanduser())))
 
 
 def _read_text_file(path: str) -> str:
-    expanded = os.path.expandvars(os.path.expanduser(path))
-    with open(expanded, encoding="utf-8", errors="replace") as f:
-        return f.read()
+    return _expand_path(path).read_text(encoding="utf-8", errors="replace")
 
 
 def _maybe_read_user_instructions_from_args(args: list[str]) -> str | None:
@@ -48,8 +51,7 @@ def _maybe_read_user_instructions_from_args(args: list[str]) -> str | None:
 
     if len(args) == 1:
         path = args[0]
-        expanded = os.path.expandvars(os.path.expanduser(path))
-        if os.path.isfile(expanded):
+        if _expand_path(path).is_file():
             try:
                 return _read_text_file(path).rstrip()
             except OSError as e:
@@ -62,7 +64,9 @@ def _maybe_read_user_instructions_from_args(args: list[str]) -> str | None:
 def main(args: list[str]) -> None:
     if args in (["-h"], ["--help"]):
         print("Usage: pmt [TEXT... | @FILE | FILE | --file FILE]")
-        print("Wrap instructions and optional stdin context in tags; writes only to stdout.")
+        print(
+            "Wrap instructions and optional stdin context in tags; writes only to stdout."
+        )
         return
 
     other_context = ""

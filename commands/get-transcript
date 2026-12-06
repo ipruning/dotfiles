@@ -1,7 +1,9 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["youtube-transcript-api==1.2.5"]
+# dependencies = ["youtube-transcript-api==1.2.6"]
+# [tool.uv]
+# exclude-newer = "3 days"
 # ///
 """
 Extract transcript from a YouTube video.
@@ -15,7 +17,6 @@ import re
 import sys
 
 from youtube_transcript_api import YouTubeTranscriptApi
-
 
 DEFAULT_LANGUAGES = ("en", "zh", "zh-Hans", "zh-Hant")
 
@@ -49,10 +50,7 @@ def parse_language_codes(language_args: list[str] | None) -> tuple[str, ...]:
         return DEFAULT_LANGUAGES
 
     codes = tuple(
-        code.strip()
-        for arg in language_args
-        for code in arg.split(",")
-        if code.strip()
+        code.strip() for arg in language_args for code in arg.split(",") if code.strip()
     )
     if not codes:
         raise ValueError("At least one non-empty language code is required")
@@ -103,7 +101,7 @@ def main():
             video_id, languages=languages, with_timestamps=args.timestamps
         )
         print(transcript)
-    except Exception as e:
+    except Exception as e:  # ruff: ignore[blind-except] — top-level CLI error handler
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 

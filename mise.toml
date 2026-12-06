@@ -7,6 +7,7 @@ gitleaks = "aqua:gitleaks/gitleaks"
 prek = "aqua:j178/prek"
 rumdl = "aqua:rvben/rumdl"
 shellcheck = "aqua:koalaman/shellcheck"
+stylua = "aqua:JohnnyMorganz/StyLua"
 tombi = "aqua:tombi-toml/tombi"
 uv = "aqua:astral-sh/uv"
 zizmor = "aqua:zizmorcore/zizmor"
@@ -25,6 +26,7 @@ prek = "0.6.0"
 python = "3.15.2"
 rumdl = "0.3.10"
 shellcheck = "0.12.0"
+stylua = "2.6.0"
 tombi = "1.11.4"
 uv = "0.13.12"
 zizmor = "1.33.1"
@@ -105,10 +107,10 @@ description = "Check shell files with syntax and ShellCheck gates"
 run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.lint shell "$@"'
 
 [tasks.format]
-description = "Check Python, TOML, and Markdown formatting and style"
+description = "Check Python, Lua, TOML, and Markdown formatting and style"
 run = [
-    "ruff check scripts tests",
-    "ruff format --check scripts tests",
+    '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.lint python',
+    "stylua --allow-hidden --check reference",
     # Keep offline checks independent of each host's cached schemas.
     "tombi format --check --offline --no-cache",
     "tombi lint --offline --no-cache",

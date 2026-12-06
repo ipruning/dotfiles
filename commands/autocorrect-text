@@ -114,10 +114,10 @@ def format_text(text: str, options: Options) -> str:
             idx = target_indices[0]
             parts[idx] = _run_autocorrect(parts[idx])
         else:
-            sentinel = f"ACSEP_{uuid.uuid4().hex}"
-            while sentinel in text:
-                sentinel = f"ACSEP_{uuid.uuid4().hex}"
-            delimiter = f"\n\n{sentinel}\n\n"
+            marker = f"ACSEP_{uuid.uuid4().hex}"
+            while marker in text:
+                marker = f"ACSEP_{uuid.uuid4().hex}"
+            delimiter = f"\n\n{marker}\n\n"
             joined = delimiter.join(parts[idx] for idx in target_indices)
             formatted_joined = _run_autocorrect(joined)
             pieces = formatted_joined.split(delimiter)
@@ -150,7 +150,9 @@ def main() -> None:
     )
     parser.add_argument("--no-autocorrect", action="store_true")
     parser.add_argument("--ascii-double", action="store_true")
-    parser.add_argument("--all", action="store_true", help="Also process non-Chinese paragraphs")
+    parser.add_argument(
+        "--all", action="store_true", help="Also process non-Chinese paragraphs"
+    )
     parser.add_argument("files", nargs="*", help="Plain-text files; use '-' for stdin")
     args = parser.parse_args()
     options = Options(not args.no_autocorrect, args.ascii_double, args.all)

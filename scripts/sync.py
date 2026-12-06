@@ -1,7 +1,5 @@
 """Configuration sync: manifest.toml loading, diff, restore, and adopt."""
 
-from __future__ import annotations
-
 import argparse
 import os
 import platform

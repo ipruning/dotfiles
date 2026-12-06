@@ -1,7 +1,5 @@
 """Repository static gates: repo lint, shell syntax/ShellCheck, and tracked secrets."""
 
-from __future__ import annotations
-
 import argparse
 import concurrent.futures
 import os
@@ -360,6 +358,58 @@ def _check_one_shell(
     return issues
 
 
+def python_files(repo_root: Path) -> list[Path]:
+    """Return all tracked Python files, including extensionless scripts and polyglots."""
+    skip_dirs = SKIP_PARTS - {"tests"}
+    targets: list[Path] = []
+    for path in _tracked_files(repo_root):
+        rel = path.relative_to(repo_root)
+        rel_posix = rel.as_posix()
+        if (
+            any(part in skip_dirs for part in rel.parts)
+            or rel_posix.startswith(SKIP_PREFIXES)
+            or rel_posix.startswith("services/macos-session-health/")
+            or path.is_symlink()
+            or not path.is_file()
+        ):
+            continue
+        if path.suffix.lower() == ".py":
+            targets.append(path)
+            continue
+        if path.suffix:
+            continue
+        try:
+            with path.open(errors="replace") as handle:
+                first = handle.readline()
+                second = handle.readline()
+        except OSError:
+            continue
+        if not first.startswith("#!"):
+            continue
+        if (
+            "python" in first
+            or "uv run" in first
+            or second.lstrip().startswith(('""":', "''':"))
+        ):
+            targets.append(path)
+    return sorted(targets)
+
+
+def lint_python(repo_root: Path) -> int:
+    """Run read-only Ruff lint and format checks over every tracked Python file."""
+    targets = [str(p.relative_to(repo_root)) for p in python_files(repo_root)]
+    if not targets:
+        return 0
+    for cmd in (
+        ["ruff", "check", "--force-exclude", "pyproject.toml", *targets],
+        ["ruff", "format", "--check", "--force-exclude", *targets],
+    ):
+        r = subprocess.run(cmd, cwd=repo_root, check=False)
+        if r.returncode != 0:
+            return r.returncode
+    return 0
+
+
 def lint_shell(
     repo_root: Path, *, executable_finder: ExecutableFinder = shutil.which
 ) -> list[str]:
@@ -585,6 +635,10 @@ def main(argv: list[str] | None = None) -> int:
         "repo", help="Check paths, private files, symlinks, manifest, and mise aliases."
     )
     sub.add_parser(
+        "python",
+        help="Check all tracked Python files (including extensionless scripts) with Ruff.",
+    )
+    sub.add_parser(
         "shell", help="Check shell scripts with zsh -n, bash -n, and shellcheck."
     )
     sub.add_parser("secrets", help="Scan tracked working-tree files with gitleaks.")
@@ -600,6 +654,8 @@ def main(argv: list[str] | None = None) -> int:
             for msg in errors:
                 print(f"ERROR   {msg}", file=sys.stderr)
             return 1 if errors else 0
+        if args.command == "python":
+            return lint_python(REPO_ROOT)
         if args.command == "shell":
             errors = lint_shell(REPO_ROOT)
             for msg in errors:

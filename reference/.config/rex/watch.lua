@@ -153,10 +153,10 @@ local function maybe_update_label(session_id, block_id, known_label)
   local current = known_label
   if current == nil then
     -- Read the live label only before an actual change so manual renames stay intact.
-    local desc = rex.session.describe_block{
+    local desc = rex.session.describe_block({
       session_id = session_id,
       block_id = block_id,
-    }
+    })
     current = desc and desc.block and desc.block.label or known_block_labels[block_id]
   end
   known_block_labels[block_id] = current
@@ -169,11 +169,11 @@ local function maybe_update_label(session_id, block_id, known_label)
     return
   end
 
-  local _, err = rex.session.set_block_label{
+  local _, err = rex.session.set_block_label({
     session_id = session_id,
     block_id = block_id,
     label = desired,
-  }
+  })
   if not err then
     auto_labels[block_id] = desired
     known_block_labels[block_id] = desired
@@ -207,13 +207,20 @@ local function send_brrr(title, subtitle, message, thread_id, level)
   end
   local argv = {
     BRRR_BIN,
-    "--title", title,
-    "--subtitle", subtitle,
-    "--message", message,
-    "--thread-id", thread_id,
-    "--source", "rex",
-    "--host", HOSTNAME,
-    "--level", level or "alert",
+    "--title",
+    title,
+    "--subtitle",
+    subtitle,
+    "--message",
+    message,
+    "--thread-id",
+    thread_id,
+    "--source",
+    "rex",
+    "--host",
+    HOSTNAME,
+    "--level",
+    level or "alert",
   }
   local _, err = rex.exec.start(argv, {
     detach = true,
@@ -354,7 +361,7 @@ local function seed_existing_state()
   end
   for _, s in ipairs(listed.sessions) do
     session_labels[s.session_id] = s.label
-    local view = rex.session.view{ session_id = s.session_id }
+    local view = rex.session.view({ session_id = s.session_id })
     if view and view.windows then
       for _, win in ipairs(view.windows) do
         for _, layer in ipairs(win.layers or {}) do
@@ -541,5 +548,11 @@ end
 rex.after(0.2, seed_existing_state)
 rex.log(
   "info",
-  "rex watch ready on " .. HOSTNAME .. " (brrr=" .. (BRRR_BIN or "disabled") .. ", min_seconds=" .. tostring(MIN_DONE_SECONDS) .. ")"
+  "rex watch ready on "
+    .. HOSTNAME
+    .. " (brrr="
+    .. (BRRR_BIN or "disabled")
+    .. ", min_seconds="
+    .. tostring(MIN_DONE_SECONDS)
+    .. ")"
 )

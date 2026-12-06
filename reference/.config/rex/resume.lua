@@ -132,7 +132,7 @@ rex.set("resume.trust.agy", {
 
 -- Amp CLI (reported via ~/.config/amp/plugins/rex-resume.ts).
 rex.set("resume.trust.amp", {
-  command = { "amp", "threads", "continue", rex.match.uuid { prefix = "T-" } },
+  command = { "amp", "threads", "continue", rex.match.uuid({ prefix = "T-" }) },
 })
 
 -- Non-AI interactive tools resumed by foreground process detection.

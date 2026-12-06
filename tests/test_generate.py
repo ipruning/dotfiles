@@ -1,7 +1,5 @@
 """Generator output transforms, direct-binary wrappers, and plugin safety."""
 
-from __future__ import annotations
-
 import os
 import shutil
 import subprocess

@@ -259,7 +259,7 @@ def atomic_write(path: Path, contents: bytes, mode: int) -> None:
     try:
         temporary.write_bytes(contents)
         temporary.chmod(mode)
-        os.replace(temporary, path)
+        temporary.replace(path)
     finally:
         with contextlib.suppress(FileNotFoundError):
             temporary.unlink()
@@ -613,13 +613,13 @@ def run_mode(apply: bool, output_json: bool) -> int:
             if not isinstance(last_raw, str) or not last_raw:
                 return True
             try:
-                last_dt = dt.datetime.fromisoformat(last_raw.replace("Z", "+00:00"))
+                last_dt = dt.datetime.fromisoformat(last_raw)
             except ValueError:
                 return True
             if last_dt.tzinfo is None:
                 return True
             return (
-                dt.datetime.now(dt.timezone.utc) - last_dt
+                dt.datetime.now(dt.UTC) - last_dt
             ).total_seconds() >= heartbeat_seconds
 
         if not snapshot.running:

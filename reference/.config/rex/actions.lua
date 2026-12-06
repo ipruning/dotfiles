@@ -437,19 +437,61 @@ local function expand_tilde(path, session_home, is_remote)
 end
 
 local WORKSPACE_PRESETS = {
-  { id = "agy", title = "Antigravity + Shell", subtitle = "Left agy (55%) · Right shell", icon = "code", cmd = "agy\r" },
-  { id = "claude", title = "Claude Code + Shell", subtitle = "Left claude (55%) · Right shell", icon = "code", cmd = "claude\r" },
-  { id = "codex", title = "Codex + Shell", subtitle = "Left codex --no-alt-screen (55%) · Right shell", icon = "code", cmd = "codex --no-alt-screen\r" },
+  {
+    id = "agy",
+    title = "Antigravity + Shell",
+    subtitle = "Left agy (55%) · Right shell",
+    icon = "code",
+    cmd = "agy\r",
+  },
+  {
+    id = "claude",
+    title = "Claude Code + Shell",
+    subtitle = "Left claude (55%) · Right shell",
+    icon = "code",
+    cmd = "claude\r",
+  },
+  {
+    id = "codex",
+    title = "Codex + Shell",
+    subtitle = "Left codex --no-alt-screen (55%) · Right shell",
+    icon = "code",
+    cmd = "codex --no-alt-screen\r",
+  },
   { id = "amp", title = "Amp + Shell", subtitle = "Left amp (55%) · Right shell", icon = "code", cmd = "amp\r" },
   { id = "pi", title = "Pi + Shell", subtitle = "Left pi (55%) · Right shell", icon = "code", cmd = "pi\r" },
-  { id = "lazygit", title = "Shell + Lazygit", subtitle = "Left shell (55%) · Right lazygit", icon = "branch", right_cmd = "lazygit\r" },
+  {
+    id = "lazygit",
+    title = "Shell + Lazygit",
+    subtitle = "Left shell (55%) · Right lazygit",
+    icon = "branch",
+    right_cmd = "lazygit\r",
+  },
   { id = "shell", title = "Shell Only", subtitle = "Single terminal in project directory", icon = "terminal" },
 }
 
 local AGENT_CHOICES = {
-  { id = "agy", title = "Antigravity (agy)", subtitle = "Interactive agy beside current pane", icon = "code", cmd = "agy\r" },
-  { id = "claude", title = "Claude Code", subtitle = "Interactive claude beside current pane", icon = "code", cmd = "claude\r" },
-  { id = "codex", title = "Codex", subtitle = "codex --no-alt-screen beside current pane", icon = "code", cmd = "codex --no-alt-screen\r" },
+  {
+    id = "agy",
+    title = "Antigravity (agy)",
+    subtitle = "Interactive agy beside current pane",
+    icon = "code",
+    cmd = "agy\r",
+  },
+  {
+    id = "claude",
+    title = "Claude Code",
+    subtitle = "Interactive claude beside current pane",
+    icon = "code",
+    cmd = "claude\r",
+  },
+  {
+    id = "codex",
+    title = "Codex",
+    subtitle = "codex --no-alt-screen beside current pane",
+    icon = "code",
+    cmd = "codex --no-alt-screen\r",
+  },
   { id = "amp", title = "Amp", subtitle = "Interactive amp beside current pane", icon = "code", cmd = "amp\r" },
   { id = "pi", title = "Pi", subtitle = "Interactive pi beside current pane", icon = "code", cmd = "pi\r" },
   { id = "lazygit", title = "Lazygit", subtitle = "Git TUI in current directory", icon = "branch", cmd = "lazygit\r" },
@@ -476,11 +518,11 @@ local WORKSPACE_PRESET_ITEMS, WORKSPACE_PRESETS_BY_ID = index_choices(WORKSPACE_
 local AGENT_CHOICE_ITEMS, AGENT_CHOICES_BY_ID = index_choices(AGENT_CHOICES)
 
 local function pick_workspace_preset(title)
-  local choice = rex.ui.pick{
+  local choice = rex.ui.pick({
     title = "Layout for " .. title,
     placeholder = "Choose agent or layout…",
     items = WORKSPACE_PRESET_ITEMS,
-  }
+  })
   if choice == nil then
     return nil, nil
   end
@@ -490,10 +532,10 @@ end
 local function open_workspace_window(ctx, dir, title, preset)
   local layout
   if preset.id == "shell" then
-    layout = rex.layout.block{
+    layout = rex.layout.block({
       flavor = SHELL_FLAVOR,
       options = { cwd = dir },
-    }
+    })
   else
     local left_opts = { cwd = dir }
     local right_opts = { cwd = dir }
@@ -505,16 +547,16 @@ local function open_workspace_window(ctx, dir, title, preset)
     end
     layout = rex.layout.horizontal(
       0.55,
-      rex.layout.block{ flavor = SHELL_FLAVOR, options = left_opts },
-      rex.layout.block{ flavor = SHELL_FLAVOR, options = right_opts }
+      rex.layout.block({ flavor = SHELL_FLAVOR, options = left_opts }),
+      rex.layout.block({ flavor = SHELL_FLAVOR, options = right_opts })
     )
   end
 
-  local win, err = rex.session.new_window{
+  local win, err = rex.session.new_window({
     window_label = title,
     focus = true,
     layout = layout,
-  }
+  })
   if err ~= nil then
     error(err, 0)
   end
@@ -527,7 +569,7 @@ local function open_workspace_window(ctx, dir, title, preset)
   return win
 end
 
-rex.action{
+rex.action({
   name = "open_project",
   title = "Project: Open Workspace…",
   description = "Pick a repository or worktree and open an AI workspace tab",
@@ -536,12 +578,12 @@ rex.action{
   run = function(ctx)
     local is_remote = server_ref_from_ctx(ctx) ~= nil
     local projects, session_home = list_projects(ctx)
-    local picked = rex.ui.pick{
+    local picked = rex.ui.pick({
       title = "Open project",
       placeholder = "Filter repos or worktrees (or type a path)…",
       allow_other = true,
       items = projects,
-    }
+    })
     if picked == nil then
       return
     end
@@ -557,9 +599,9 @@ rex.action{
     local win = open_workspace_window(ctx, dir, title, preset)
     return { window_id = win.window_id, dir = dir, preset = choice }
   end,
-}
+})
 
-rex.action{
+rex.action({
   name = "open_worktree",
   title = "Worktree: New Git Worktree…",
   description = "Create a Git worktree from the current repository and open an AI workspace tab",
@@ -587,10 +629,10 @@ rex.action{
       error((type(info) == "table" and info.error) or "Current pane is not inside a Git repository", 0)
     end
 
-    local branch = rex.ui.input{
+    local branch = rex.ui.input({
       title = "New worktree (" .. info.repo_name .. ")",
       placeholder = "Branch name (e.g. feat/my-change)…",
-    }
+    })
     if not branch or branch == "" then
       return
     end
@@ -623,9 +665,9 @@ rex.action{
       preset = choice,
     }
   end,
-}
+})
 
-rex.action{
+rex.action({
   name = "spawn_agent",
   title = "Agent: Split Beside Here…",
   description = "Split a pane to the right in the current directory and launch an AI CLI or TUI",
@@ -637,11 +679,11 @@ rex.action{
     end
     local cwd = resolve_block_info(ctx.block_id)
 
-    local choice = rex.ui.pick{
+    local choice = rex.ui.pick({
       title = "Split beside (" .. (cwd and (short_dir_name(cwd) or cwd) or "~") .. ")",
       placeholder = "Choose agent or tool…",
       items = AGENT_CHOICE_ITEMS,
-    }
+    })
     if choice == nil then
       return
     end
@@ -655,32 +697,32 @@ rex.action{
       opts.initial_input = agent.cmd
     end
 
-    local res, err = rex.session.new_split{
+    local res, err = rex.session.new_split({
       anchor_id = ctx.block_id,
       direction = "horizontal",
       side = "after",
       ratio = 0.52,
       focus = true,
-      layout = rex.layout.block{
+      layout = rex.layout.block({
         flavor = SHELL_FLAVOR,
         options = opts,
-      },
-    }
+      }),
+    })
     if err ~= nil then
       error(err, 0)
     end
     return { block_ids = res.block_ids, cwd = cwd, agent = choice }
   end,
-}
+})
 
-rex.action{
+rex.action({
   name = "label_from_cwd",
   title = "Pane: Label All From Directory",
   description = "Rename every pane in the current session to <app>@<dir> or <dir>",
   category = "Workspace",
   keywords = "label rename pane directory cwd",
   run = function()
-    local view, err = rex.session.view{}
+    local view, err = rex.session.view({})
     if err ~= nil or not view then
       error(err or "failed to read session view", 0)
     end
@@ -692,10 +734,10 @@ rex.action{
             local cwd, app = resolve_block_info(blk.block_id)
             local label = format_pane_label(cwd, app)
             if label and label ~= blk.label then
-              rex.session.set_block_label{
+              rex.session.set_block_label({
                 block_id = blk.block_id,
                 label = label,
-              }
+              })
               updated = updated + 1
             end
           end
@@ -704,9 +746,9 @@ rex.action{
     end
     return { updated = updated }
   end,
-}
+})
 
-rex.action{
+rex.action({
   name = "forward_ssh_agent",
   title = "SSH: Forward Local Agent to Session",
   description = "Forward this machine's SSH agent (1Password or SSH_AUTH_SOCK) into every terminal in the current session",
@@ -749,9 +791,9 @@ rex.action{
       pid = handle.pid,
     }
   end,
-}
+})
 
-rex.action{
+rex.action({
   name = "stop_ssh_agent",
   title = "SSH: Stop Agent Forward",
   description = "Stop the forwarded SSH agent tunnel in the current session",
@@ -761,7 +803,7 @@ rex.action{
     if not ctx or not ctx.session_id then
       return { closed = 0 }
     end
-    local listed, err = rex.session.list_blocks{}
+    local listed, err = rex.session.list_blocks({})
     if err ~= nil or not listed then
       error(err or "Failed to list session blocks", 0)
     end
@@ -783,7 +825,7 @@ rex.action{
     end
     return { closed = closed }
   end,
-}
+})
 
 local function process_label_for_port(proc_by_pid, pid)
   local proc = pid and proc_by_pid[pid] or nil
@@ -797,14 +839,14 @@ local function process_label_for_port(proc_by_pid, pid)
   return raw:match("([^/]+)$") or raw
 end
 
-rex.action{
+rex.action({
   name = "open_port",
   title = "Port: Forward & Open in Browser…",
   description = "Pick a listening TCP port in the current session and open it in the browser",
   category = "Remote",
   keywords = "port forward browser preview localhost http dev server",
   run = function(ctx)
-    local view, err = rex.session.view{}
+    local view, err = rex.session.view({})
     if err ~= nil or not view then
       error(err or "Failed to read session view", 0)
     end
@@ -827,7 +869,8 @@ rex.action{
               end
               for _, entry in ipairs(res.ports) do
                 if entry.protocol == "tcp" and entry.port then
-                  local raw_addr = (type(entry.address) == "string" and entry.address ~= "") and entry.address or "127.0.0.1"
+                  local raw_addr = (type(entry.address) == "string" and entry.address ~= "") and entry.address
+                    or "127.0.0.1"
                   local bare_addr = raw_addr:gsub("^%[", ""):gsub("%]$", "")
                   local host_disp = bare_addr:find(":", 1, true) and ("[" .. bare_addr .. "]") or bare_addr
                   local port_str = tostring(entry.port)
@@ -857,11 +900,11 @@ rex.action{
       error("No listening TCP ports found in this session", 0)
     end
 
-    local choice = rex.ui.pick{
+    local choice = rex.ui.pick({
       title = "Open listening port",
       placeholder = "Choose a port to open in browser…",
       items = items,
-    }
+    })
     if choice == nil then
       return
     end
@@ -912,9 +955,9 @@ rex.action{
     end
     return { port = target.port, address = bind_addr, server = server_ref or "local", pid = handle.pid }
   end,
-}
+})
 
-rex.action{
+rex.action({
   name = "open_in_zed",
   title = "Editor: Open Current Directory in Zed",
   description = "Open the focused pane's directory in Zed (local path or ssh:// for remote sessions)",
@@ -950,4 +993,4 @@ rex.action{
     end
     return { target = target, pid = handle.pid }
   end,
-}
+})

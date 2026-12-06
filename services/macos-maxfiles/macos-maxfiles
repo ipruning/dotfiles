@@ -42,9 +42,7 @@ Commands:
 """
 
 TEST_ROOT = os.environ.get("MACOS_MAXFILES_TEST_ROOT", "")
-SELF_PATH = Path(os.path.realpath(os.path.dirname(os.path.abspath(sys.argv[0])))) / (
-    Path(sys.argv[0]).name
-)
+SELF_PATH = Path(sys.argv[0]).absolute().parent.resolve() / Path(sys.argv[0]).name
 INSTALL_BIN = Path(f"{TEST_ROOT}/usr/local/bin/macos-maxfiles")
 PLIST_FILE = Path(f"{TEST_ROOT}/Library/LaunchDaemons/{LABEL}.plist")
 
@@ -73,7 +71,7 @@ VERIFY_INTERVAL = float(
 Limits = tuple[str, str]
 
 
-class Failure(Exception):
+class FailureError(Exception):
     """A diagnosed failure that exits with a status code."""
 
     def __init__(self, message: str, code: int = 1) -> None:
@@ -85,7 +83,10 @@ def run(*command: str, quiet: bool = False, silent: bool = False) -> bool:
     """Run a command; quiet drops stdout, silent drops stdout and stderr."""
     stdout = subprocess.DEVNULL if quiet or silent else None
     stderr = subprocess.DEVNULL if silent else None
-    return subprocess.run(command, stdout=stdout, stderr=stderr, check=False).returncode == 0
+    return (
+        subprocess.run(command, stdout=stdout, stderr=stderr, check=False).returncode
+        == 0
+    )
 
 
 def run_root(*command: str, quiet: bool = False, silent: bool = False) -> bool:
@@ -99,9 +100,9 @@ def authorize_root() -> None:
         return
     if sys.stdin.isatty() and sys.stdout.isatty():
         if not run(SUDO, "-v"):
-            raise Failure("sudo authorization failed")
+            raise FailureError("sudo authorization failed")
     elif not run(SUDO, "-n", "true", silent=True):
-        raise Failure(
+        raise FailureError(
             "sudo authorization required; run 'sudo -v' in an interactive terminal, then retry"
         )
 
@@ -109,7 +110,13 @@ def authorize_root() -> None:
 def plist_bytes() -> bytes:
     return plistlib.dumps({
         "Label": LABEL,
-        "ProgramArguments": [LAUNCHCTL, "limit", "maxfiles", str(SOFT_LIMIT), str(HARD_LIMIT)],
+        "ProgramArguments": [
+            LAUNCHCTL,
+            "limit",
+            "maxfiles",
+            str(SOFT_LIMIT),
+            str(HARD_LIMIT),
+        ],
         "RunAtLoad": True,
     })
 
@@ -164,11 +171,11 @@ class Transaction:
         self.keep_backup = False
         for source, name in ((INSTALL_BIN, "executable"), (PLIST_FILE, "plist")):
             if source.is_symlink():
-                (self.backup / f"{name}.symlink").write_text(os.readlink(source))
+                (self.backup / f"{name}.symlink").write_text(str(source.readlink()))
             elif source.exists():
                 if not run_root(CP, "-p", str(source), str(self.backup / name)):
                     self.close()
-                    raise Failure("could not back up managed files")
+                    raise FailureError("could not back up managed files")
             else:
                 (self.backup / f"{name}.absent").touch()
 
@@ -207,12 +214,11 @@ class Transaction:
                 failures.append("loaded-state")
         elif not unload():
             failures.append("unloaded-state")
-        if self.old_limits is not None:
-            if not (
-                run_root(LAUNCHCTL, "limit", "maxfiles", *self.old_limits, silent=True)
-                and read_limits() == self.old_limits
-            ):
-                failures.append("effective-limits")
+        if self.old_limits is not None and not (
+            run_root(LAUNCHCTL, "limit", "maxfiles", *self.old_limits, silent=True)
+            and read_limits() == self.old_limits
+        ):
+            failures.append("effective-limits")
         if failures:
             self.keep_backup = True
             print(
@@ -233,7 +239,7 @@ def _flag(args: list[str], flag: str, usage: str) -> bool:
     if args == [flag]:
         return True
     if args:
-        raise Failure(f"usage: {usage}", 2)
+        raise FailureError(f"usage: {usage}", 2)
     return False
 
 
@@ -241,17 +247,17 @@ def install_mode(args: list[str]) -> int:
     apply = _flag(args, "--apply", "macos-maxfiles install [--apply]")
     uname = subprocess.run([UNAME, "-s"], capture_output=True, text=True, check=False)
     if uname.stdout.strip() != "Darwin":
-        raise Failure("install is supported only on macOS")
+        raise FailureError("install is supported only on macOS")
 
     with tempfile.NamedTemporaryFile(prefix="macos-maxfiles.plist.") as staged:
         staged.write(plist_bytes())
         staged.flush()
         if not run(PLUTIL, "-lint", staged.name, quiet=True):
-            raise Failure("generated plist is invalid")
+            raise FailureError("generated plist is invalid")
         try:
             compile(SELF_PATH.read_bytes(), str(SELF_PATH), "exec")
         except (OSError, SyntaxError) as error:
-            raise Failure(f"executable is invalid: {error}") from None
+            raise FailureError(f"executable is invalid: {error}") from None
 
         if not apply:
             print(
@@ -268,14 +274,21 @@ def install_mode(args: list[str]) -> int:
             same_file = (
                 INSTALL_BIN.exists()
                 and not INSTALL_BIN.is_symlink()
-                and os.path.samefile(SELF_PATH, INSTALL_BIN)
+                and SELF_PATH.samefile(INSTALL_BIN)
             )
             if not same_file:
                 if not run_root(RM, "-f", str(INSTALL_BIN)):
                     return transaction.fail(f"could not replace {INSTALL_BIN}")
                 if not run_root(
-                    INSTALL, "-o", "root", "-g", "wheel", "-m", "0755",
-                    str(SELF_PATH), str(INSTALL_BIN),
+                    INSTALL,
+                    "-o",
+                    "root",
+                    "-g",
+                    "wheel",
+                    "-m",
+                    "0755",
+                    str(SELF_PATH),
+                    str(INSTALL_BIN),
                 ):
                     return transaction.fail(f"could not install {INSTALL_BIN}")
             elif not (
@@ -286,11 +299,20 @@ def install_mode(args: list[str]) -> int:
             if not run_root(RM, "-f", str(PLIST_FILE)):
                 return transaction.fail(f"could not replace {PLIST_FILE}")
             if not run_root(
-                INSTALL, "-o", "root", "-g", "wheel", "-m", "0644",
-                staged.name, str(PLIST_FILE),
+                INSTALL,
+                "-o",
+                "root",
+                "-g",
+                "wheel",
+                "-m",
+                "0644",
+                staged.name,
+                str(PLIST_FILE),
             ):
                 return transaction.fail(f"could not install {PLIST_FILE}")
-            if not run_root(LAUNCHCTL, "bootstrap", "system", str(PLIST_FILE), quiet=True):
+            if not run_root(
+                LAUNCHCTL, "bootstrap", "system", str(PLIST_FILE), quiet=True
+            ):
                 return transaction.fail(f"could not bootstrap system/{LABEL}")
             if not loaded():
                 return transaction.fail(f"LaunchDaemon did not load: system/{LABEL}")
@@ -309,7 +331,9 @@ def install_mode(args: list[str]) -> int:
                 )
         finally:
             transaction.close()
-    print(f'installed="true" loaded="true" executable="{INSTALL_BIN}" plist="{PLIST_FILE}"')
+    print(
+        f'installed="true" loaded="true" executable="{INSTALL_BIN}" plist="{PLIST_FILE}"'
+    )
     return 0
 
 
@@ -346,14 +370,18 @@ def status_mode(args: list[str]) -> int:
                 for key, value in report.items()
             )
         )
-    healthy = all(report[key] for key in ("installed", "binary", "loaded", "limits_satisfied"))
+    healthy = all(
+        report[key] for key in ("installed", "binary", "loaded", "limits_satisfied")
+    )
     return 0 if healthy else 1
 
 
 def uninstall_mode(args: list[str]) -> int:
     apply = _flag(args, "--apply", "macos-maxfiles uninstall [--apply]")
     if not apply:
-        print(f'planned="true" remove_executable="{INSTALL_BIN}" remove_plist="{PLIST_FILE}"')
+        print(
+            f'planned="true" remove_executable="{INSTALL_BIN}" remove_plist="{PLIST_FILE}"'
+        )
         return 0
     authorize_root()
     transaction = Transaction()
@@ -388,7 +416,7 @@ def main(argv: list[str]) -> int:
             return uninstall_mode(args)
         if command in {"version", "help", "-h", "--help"} and args:
             name = "version" if command == "version" else "help"
-            raise Failure(f"usage: macos-maxfiles {name}", 2)
+            raise FailureError(f"usage: macos-maxfiles {name}", 2)
         if command == "version":
             print(f"macos-maxfiles {VERSION}")
             return 0
@@ -398,8 +426,8 @@ def main(argv: list[str]) -> int:
         if not command:
             print(USAGE, end="")
             return 2
-        raise Failure(f"unknown command: {command}", 2)
-    except Failure as failure:
+        raise FailureError(f"unknown command: {command}", 2)
+    except FailureError as failure:
         print(f"macos-maxfiles: {failure}", file=sys.stderr)
         return failure.code
 

@@ -1,7 +1,5 @@
 """Host utilities: Linux Lite bootstrap, inventory snapshots, and multi-host rollout."""
 
-from __future__ import annotations
-
 import argparse
 import concurrent.futures
 import platform

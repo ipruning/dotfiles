@@ -1,15 +1,16 @@
 """Focused behavioral tests for surviving commands/ scripts and Rex OSC wrapper."""
 
-from __future__ import annotations
-
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 from scripts.common import REPO_ROOT
+from scripts.lint import python_files
 
 
 def _write_exec(path: Path, body: str) -> Path:
@@ -268,3 +269,61 @@ def test_rex_osc7501_wrap_missing_command_and_directed_sigint(tmp_path: Path) ->
     proc.send_signal(signal.SIGINT)
     rc = proc.wait(timeout=3)
     assert rc != 0
+
+
+def test_pep723_scripts_match_uv_lock_and_python_targets() -> None:
+    uv_lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text())
+    locked = {
+        pkg["name"].lower().replace("_", "-"): pkg["version"]
+        for pkg in uv_lock["package"]
+        if pkg["name"] != "dotfiles"
+    }
+    pep723_re = re.compile(r"# /// script\n(.*?)# ///", re.DOTALL)
+    pep723_found: set[str] = set()
+    for entry in sorted((REPO_ROOT / "commands").iterdir()):
+        if not entry.is_file() or entry.name.startswith("."):
+            continue
+        text = entry.read_text()
+        if not text.startswith("#!/usr/bin/env -S uv run --script"):
+            continue
+        pep723_found.add(entry.name)
+        ast.parse(text, filename=str(entry), feature_version=(3, 11))
+        match = pep723_re.search(text)
+        assert match is not None, f"{entry.name}: missing PEP 723 metadata block"
+        block = "\n".join(
+            line[2:] if line.startswith("# ") else line[1:]
+            for line in match.group(1).splitlines()
+        )
+        meta = tomllib.loads(block)
+        assert meta.get("tool", {}).get("uv", {}).get("exclude-newer"), (
+            f"{entry.name}: missing [tool.uv] exclude-newer"
+        )
+        for dep in meta.get("dependencies") or []:
+            assert "==" in dep, f"{entry.name}: expected exact pin, got {dep!r}"
+            name, version = dep.split("==", 1)
+            norm = name.strip().lower().replace("_", "-")
+            assert locked.get(norm) == version.strip(), (
+                f"{entry.name}: {norm}=={version.strip()} != uv.lock {locked.get(norm)}"
+            )
+    assert pep723_found == {"get-transcript", "skillshare-source", "ttok"}
+
+    for ref_py in sorted((REPO_ROOT / "reference").rglob("*.py")):
+        ast.parse(ref_py.read_text(), filename=str(ref_py), feature_version=(3, 9))
+
+    for svc_dir in ("cursoruiviewservice-watchdog", "macos-maxfiles"):
+        for svc_file in sorted((REPO_ROOT / "services" / svc_dir).iterdir()):
+            if svc_file.is_file() and svc_file.suffix != ".md":
+                ast.parse(
+                    svc_file.read_text(),
+                    filename=str(svc_file),
+                    feature_version=(3, 11),
+                )
+
+    discovered = {p.relative_to(REPO_ROOT).as_posix() for p in python_files(REPO_ROOT)}
+    assert "scripts/lint.py" in discovered
+    assert "tests/test_commands.py" in discovered
+    assert "commands/autocorrect-text" in discovered
+    assert "commands/skillshare-source" in discovered
+    assert "reference/.config/rex/osc7501-wrap.py" in discovered
+    assert "services/macos-maxfiles/macos-maxfiles" in discovered
+    assert not any(p.startswith("services/macos-session-health/") for p in discovered)

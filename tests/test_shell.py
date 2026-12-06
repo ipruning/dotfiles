@@ -1,7 +1,5 @@
 """Real Zsh, Bash, Starship env cache, lazy compinit, openv, and Television tests."""
 
-from __future__ import annotations
-
 import os
 import pty
 import re
