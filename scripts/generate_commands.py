@@ -68,14 +68,35 @@ def bake_starship_continuation(spec: GenerateSpec, output: str, home: Path) -> s
 
 def guarded_activation(spec: GenerateSpec, output: str) -> str:
     """Bind generated shell integrations to their tool owners."""
-    if spec.name == "function.atuin" and "atuin history " in output:
+    if (
+        spec.name in {"function.atuin", "function.atuin-bash"}
+        and "atuin history " in output
+    ):
         # The tmux popup runs in a separate shell. Pass its selected PATH
         # explicitly, as Atuin does for the regular shell PATH.
         output = output.replace(
             "__atuin_search_cmd() {\n",
             '__atuin_search_cmd() {\n    local PATH="$PATH"\n    _dotfiles_atuin_path\n',
         )
-        return """\
+        rewritten = (
+            output
+            .replace("atuin history ", "_dotfiles_atuin history ")
+            .replace("atuin search --cmd-only ", "_dotfiles_atuin search --cmd-only ")
+            .replace("atuin __internal ", "_dotfiles_atuin __internal ")
+            .replace("atuin threads ", "_dotfiles_atuin threads ")
+            .replace("$(atuin uuid)", "$(_dotfiles_atuin uuid)")
+        )
+        if spec.name == "function.atuin":
+            rewritten = rewritten.replace(
+                "PATH='$PATH' ATUIN_SESSION=", "PATH=${(qq)PATH} ATUIN_SESSION="
+            )
+        else:
+            rewritten = rewritten.replace(
+                "ATUIN_QUERY=$READLINE_LINE atuin search ",
+                "ATUIN_QUERY=$READLINE_LINE _dotfiles_atuin search ",
+            )
+        return (
+            """\
 _dotfiles_atuin_path() {
   local data_dir=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
   local bin="$data_dir/installs/cargo-https-github-com-ipruning-atuin/global/bin"
@@ -84,20 +105,21 @@ _dotfiles_atuin_path() {
   fi
 }
 _dotfiles_atuin() {
-  local PATH="$PATH"
-  _dotfiles_atuin_path
+  local data_dir=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
+  local bin="$data_dir/installs/cargo-https-github-com-ipruning-atuin/global/bin/atuin"
+  if [[ ${DOTFILES_ATUIN_USE_SHIM:-0} != 1 && $bin == /* && -x $bin ]]; then
+    "$bin" "$@"
+    return
+  fi
   command atuin "$@"
 }
-""" + (
-            output
-            .replace("atuin history ", "_dotfiles_atuin history ")
-            .replace("atuin search --cmd-only ", "_dotfiles_atuin search --cmd-only ")
-            .replace("atuin __internal ", "_dotfiles_atuin __internal ")
-            .replace("atuin threads ", "_dotfiles_atuin threads ")
-            .replace("$(atuin uuid)", "$(_dotfiles_atuin uuid)")
-            .replace("PATH='$PATH' ATUIN_SESSION=", "PATH=${(qq)PATH} ATUIN_SESSION=")
+"""
+            + rewritten
         )
-    if spec.name == "function.zoxide" and "\\command zoxide " in output:
+    if (
+        spec.name in {"function.zoxide", "function.zoxide-bash"}
+        and "\\command zoxide " in output
+    ):
         return """\
 _dotfiles_zoxide() {
   local data_dir=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}

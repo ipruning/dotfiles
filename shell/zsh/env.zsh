@@ -10,7 +10,6 @@ fi
 typeset -gx DOTFILES_ROOT
 
 GENERATED_FUNCTIONS_DIR="$DOTFILES_ROOT/generated/functions"
-PLUGINS_DIR="$DOTFILES_ROOT/generated/plugins"
 
 # 👇 zsh Theme
 if command -v starship >/dev/null 2>&1 && [[ -f "$GENERATED_FUNCTIONS_DIR/_starship.zsh" ]]; then
@@ -145,21 +144,28 @@ export FZF_DEFAULT_OPTS=" \
 --color=base16,fg:-1,bg:-1,fg+:-1,bg+:0,selected-bg:8 \
 --color=hl:1,hl+:1,header:1,info:5,prompt:5,spinner:5,pointer:5,marker:4"
 
-# 👇 fzf-tab
-if [[ -f "$PLUGINS_DIR"/fzf-tab/fzf-tab.plugin.zsh ]]; then
-  source "$PLUGINS_DIR"/fzf-tab/fzf-tab.plugin.zsh
-fi
-
-# 👇 zsh-autosuggestions
-if [[ -f "$PLUGINS_DIR"/zsh-autosuggestions/zsh-autosuggestions.zsh ]]; then
-  source "$PLUGINS_DIR"/zsh-autosuggestions/zsh-autosuggestions.zsh
-fi
-
-# 👇 fast-syntax-highlighting
-if [[ -f "$PLUGINS_DIR"/fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh ]]; then
-  typeset -gx FAST_WORK_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/fsh"
-  [[ -d "$FAST_WORK_DIR" ]] || mkdir -p "$FAST_WORK_DIR"
-  source "$PLUGINS_DIR"/fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh
+# 👇 Interactive ZLE plugins (loaded on first zle-line-init so non-TTY `zsh -i -c`
+# skips them and interactive terminals paint the first prompt immediately)
+if [[ -o zle && -t 0 && -t 1 ]]; then
+  autoload -Uz add-zle-hook-widget
+  _dotfiles_load_zle_plugins() {
+    add-zle-hook-widget -d zle-line-init _dotfiles_load_zle_plugins
+    unfunction _dotfiles_load_zle_plugins
+    local plugins_dir="$DOTFILES_ROOT/generated/plugins"
+    if [[ -f "$plugins_dir/fzf-tab/fzf-tab.plugin.zsh" ]]; then
+      source "$plugins_dir/fzf-tab/fzf-tab.plugin.zsh"
+    fi
+    if [[ -f "$plugins_dir/zsh-autosuggestions/zsh-autosuggestions.zsh" ]]; then
+      source "$plugins_dir/zsh-autosuggestions/zsh-autosuggestions.zsh"
+    fi
+    if [[ -f "$plugins_dir/fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh" ]]; then
+      typeset -gx FAST_WORK_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/fsh"
+      [[ -d "$FAST_WORK_DIR" ]] || mkdir -p "$FAST_WORK_DIR"
+      source "$plugins_dir/fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh"
+    fi
+    (( $+functions[_zsh_autosuggest_start] )) && _zsh_autosuggest_start
+  }
+  add-zle-hook-widget zle-line-init _dotfiles_load_zle_plugins
 fi
 
 # 👇 try-rs
@@ -192,4 +198,4 @@ if command -v atuin >/dev/null 2>&1 && [[ -f "$GENERATED_FUNCTIONS_DIR/_atuin.zs
   source "$GENERATED_FUNCTIONS_DIR/_atuin.zsh"
 fi
 
-unset GENERATED_FUNCTIONS_DIR PLUGINS_DIR
+unset GENERATED_FUNCTIONS_DIR

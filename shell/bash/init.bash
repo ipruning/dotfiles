@@ -1,7 +1,11 @@
 # Minimal Bash integration for Linux hosts.
 
 _dotfiles_init_source=${BASH_SOURCE[0]}
-_dotfiles_repo_root=$(cd "$(dirname "$_dotfiles_init_source")/../.." && pwd -P)
+case "$_dotfiles_init_source" in
+  */*) _dotfiles_init_dir=${_dotfiles_init_source%/*} ;;
+  *) _dotfiles_init_dir=. ;;
+esac
+_dotfiles_repo_root=$(cd "$_dotfiles_init_dir/../.." && pwd -P)
 _dotfiles_functions_dir="$_dotfiles_repo_root/generated/functions"
 
 _dotfiles_prepend_path() {
@@ -55,5 +59,5 @@ case $- in
 esac
 
 unset _dotfiles_candidate
-unset _dotfiles_functions_dir _dotfiles_repo_root _dotfiles_init_source
+unset _dotfiles_functions_dir _dotfiles_repo_root _dotfiles_init_source _dotfiles_init_dir
 unset -f _dotfiles_prepend_path

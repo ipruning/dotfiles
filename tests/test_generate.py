@@ -1476,11 +1476,25 @@ def test_guarded_activation_rewrites_atuin_threads_uuid_and_zoxide_direct_bin() 
     assert "$(_dotfiles_atuin uuid)" in atuin_out
     assert "_dotfiles_atuin threads open" in atuin_out
     assert "_dotfiles_atuin history start" in atuin_out
+    assert '"$bin" "$@"' in atuin_out
 
-    zoxide_out = guarded_activation(
-        GenerateSpec("function.zoxide", "zoxide", command=("zoxide", "init", "zsh")),
-        '__zoxide_hook() { \\command zoxide add -- "$(pwd)"; }\n',
+    atuin_bash = guarded_activation(
+        GenerateSpec("function.atuin-bash", "atuin", command=("atuin", "init", "bash")),
+        "ATUIN_SESSION=$(atuin uuid)\n"
+        "id=$(ATUIN_SHELL=bash atuin history start --hook)\n"
+        "ATUIN_SHELL=bash ATUIN_QUERY=$READLINE_LINE atuin search -i\n"
+        "sh -c \"PATH='$PATH' ATUIN_SESSION='$ATUIN_SESSION' atuin search -i\"\n",
     )
-    assert "_dotfiles_zoxide()" in zoxide_out
-    assert "_dotfiles_zoxide add --" in zoxide_out
-    assert "$data_dir/installs/zoxide/global/zoxide" in zoxide_out
+    assert "$(_dotfiles_atuin uuid)" in atuin_bash
+    assert "_dotfiles_atuin history start" in atuin_bash
+    assert "ATUIN_QUERY=$READLINE_LINE _dotfiles_atuin search -i" in atuin_bash
+    assert "PATH=${(qq)PATH}" not in atuin_bash
+
+    for name, shell in (("function.zoxide", "zsh"), ("function.zoxide-bash", "bash")):
+        zoxide_out = guarded_activation(
+            GenerateSpec(name, "zoxide", command=("zoxide", "init", shell)),
+            '__zoxide_hook() { \\command zoxide add -- "$(pwd)"; }\n',
+        )
+        assert "_dotfiles_zoxide()" in zoxide_out
+        assert "_dotfiles_zoxide add --" in zoxide_out
+        assert "$data_dir/installs/zoxide/global/zoxide" in zoxide_out
