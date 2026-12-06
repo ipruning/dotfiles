@@ -599,6 +599,27 @@ def run_mode(apply: bool, output_json: bool) -> int:
             "required_unresponsive_samples": REQUIRED_UNRESPONSIVE_SAMPLES,
         }
         quiet_healthy = os.getenv("CURSORUIVIEW_WATCHDOG_QUIET_HEALTHY") == "1"
+        try:
+            heartbeat_seconds = int(
+                os.getenv("CURSORUIVIEW_WATCHDOG_HEARTBEAT_SECONDS", "3600")
+            )
+        except ValueError:
+            heartbeat_seconds = 3600
+
+        def _heartbeat_due() -> bool:
+            if heartbeat_seconds <= 0:
+                return True
+            last_raw = state.get("last_check_at")
+            if not isinstance(last_raw, str) or not last_raw:
+                return True
+            try:
+                last_dt = dt.datetime.fromisoformat(last_raw.replace("Z", "+00:00"))
+            except ValueError:
+                return True
+            return (
+                dt.datetime.now(dt.timezone.utc) - last_dt
+            ).total_seconds() >= heartbeat_seconds
+
         if not snapshot.running:
             unchanged = (
                 STATE_FILE.is_file()
@@ -607,6 +628,7 @@ def run_mode(apply: bool, output_json: bool) -> int:
                 and state.get("last_probe_error", "") == ""
                 and state.get("unresponsive_pid") is None
                 and state.get("unresponsive_streak", 0) == 0
+                and not _heartbeat_due()
             )
             if not unchanged:
                 state.update({
@@ -641,6 +663,7 @@ def run_mode(apply: bool, output_json: bool) -> int:
                 and state.get("last_probe_error", "") == ""
                 and state.get("unresponsive_pid") is None
                 and state.get("unresponsive_streak", 0) == 0
+                and not _heartbeat_due()
             )
             if not unchanged:
                 state.update({

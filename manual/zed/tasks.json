@@ -1,17 +1,5 @@
 [
   {
-    "label": "zed-image-paste",
-    "command": "$HOME/dotfiles/commands/zed-image-paste",
-    "env": {
-      "IMG_SAVE_PATH": "assets",
-    },
-    "use_new_terminal": false,
-    "allow_concurrent_runs": true,
-    "reveal": "never",
-    "hide": "always",
-    "shell": "system",
-  },
-  {
     "label": "live_grep",
     "command": "selection=$(tv text); [ -n \"$selection\" ] && zed \"$selection\"",
     "hide": "always",
@@ -106,15 +94,6 @@
     "allow_concurrent_runs": true,
     "use_new_terminal": true,
     "shell": { "program": "/bin/sh" },
-  },
-  {
-    "label": "pi-tmux",
-    "command": "pi-tmux",
-    "hide": "always",
-    "show_summary": false,
-    "show_command": false,
-    "allow_concurrent_runs": true,
-    "use_new_terminal": true,
   },
   {
     "label": "tmux",

@@ -51,7 +51,7 @@ GENERATED_COMPLETIONS_DIR="$DOTFILES_ROOT/generated/completions"
 # interactive terminals paint the first prompt before building completions.
 typeset -ga _dotfiles_compdef_queue=()
 compdef() {
-  _dotfiles_compdef_queue+=("${(j:\0:)@}")
+  _dotfiles_compdef_queue+=("${(pj:\0:)@}")
 }
 _dotfiles_init_compinit() {
   (( $+functions[compdef] )) && unfunction compdef
@@ -80,6 +80,7 @@ ZSH_SHELL_DIR="$DOTFILES_ROOT/shell/zsh"
     "$ZSH_SHELL_DIR/aliases.zsh"
     "$ZSH_SHELL_DIR/zle.zsh"
     "$ZSH_SHELL_DIR/env.zsh"
+    "$ZSH_SHELL_DIR/env.private.zsh"
     "$ZSH_SHELL_DIR/completions.zsh"  # after env.zsh so fzf-tab plugin is loaded first
   )
   for file in "${config_files[@]}"; do

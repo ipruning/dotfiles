@@ -19,7 +19,7 @@ if command -v starship >/dev/null 2>&1 && [[ -f "$GENERATED_FUNCTIONS_DIR/_stars
 
   # Populate Starship env_var modules in pure Zsh (zero forks per prompt).
   zmodload -F zsh/stat b:zstat 2>/dev/null
-  typeset -g _dotfiles_gh_hosts_mtime="" _dotfiles_gh_default_user=""
+  typeset -g _dotfiles_gh_hosts_key="" _dotfiles_gh_default_user=""
   typeset -g _dotfiles_modal_mtime="" _dotfiles_modal_cached=""
   _dotfiles_refresh_prompt_env() {
     local dir="$PWD" in_repo=0
@@ -41,13 +41,13 @@ if command -v starship >/dev/null 2>&1 && [[ -f "$GENERATED_FUNCTIONS_DIR/_stars
       else
         hosts_file="$HOME/.config/gh/hosts.yml"
         mtime=""
+        host="${GH_HOST:-github.com}:"
         if [[ -r "$hosts_file" ]]; then
           st=()
           zstat -A st +mtime -- "$hosts_file" 2>/dev/null && mtime="${st[1]}"
-          if [[ -z "$mtime" || "$mtime" != "$_dotfiles_gh_hosts_mtime" ]]; then
-            _dotfiles_gh_hosts_mtime="$mtime"
+          if [[ -z "$mtime" || "${mtime}:${host}" != "$_dotfiles_gh_hosts_key" ]]; then
+            _dotfiles_gh_hosts_key="${mtime}:${host}"
             _dotfiles_gh_default_user=""
-            host="${GH_HOST:-github.com}:"
             found=0
             line=""
             u=""
@@ -64,7 +64,7 @@ if command -v starship >/dev/null 2>&1 && [[ -f "$GENERATED_FUNCTIONS_DIR/_stars
             done < "$hosts_file"
           fi
         else
-          _dotfiles_gh_hosts_mtime=""
+          _dotfiles_gh_hosts_key=""
           _dotfiles_gh_default_user=""
         fi
         if [[ -n "$_dotfiles_gh_default_user" ]]; then

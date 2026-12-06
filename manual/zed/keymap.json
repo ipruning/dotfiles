@@ -2,7 +2,6 @@
   {
     "context": "Workspace",
     "bindings": {
-      "alt-ctrl-p": ["task::Spawn", { "task_name": "zed-image-paste" }],
       "alt-ctrl-r": ["task::Rerun", { "reevaluate_context": true }],
     },
   },
@@ -24,13 +23,6 @@
     "context": "EmptyPane || SharedScreen",
     "bindings": {
       "space a": "agent::ToggleFocus",
-      "space p": [
-        "task::Spawn",
-        {
-          "task_name": "pi-tmux",
-          "reveal_target": "center",
-        },
-      ],
       "space x": "diagnostics::Deploy",
       "space /": [
         "task::Spawn",
@@ -171,13 +163,6 @@
       ],
       "space shift-t": "task::Spawn",
       "space a": "agent::ToggleFocus",
-      "space p": [
-        "task::Spawn",
-        {
-          "task_name": "pi-tmux",
-          "reveal_target": "center",
-        },
-      ],
       "space x": "diagnostics::Deploy",
       "space /": [
         "task::Spawn",

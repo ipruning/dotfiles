@@ -112,15 +112,32 @@ def main() -> int:
         print(f"rxs: {cmd[0]}: {exc.strerror or exc}", file=sys.stderr)
         return 126 if isinstance(exc, PermissionError) else 127
 
-    def _forward_term(signum: int, _frame: object) -> None:
-        if proc.poll() is None:
-            with contextlib.suppress(OSError):
-                proc.send_signal(signum)
+    def _is_foreground_tty() -> bool:
+        for fd in (0, 1, 2):
+            try:
+                if os.isatty(fd) and os.tcgetpgrp(fd) == os.getpgrp():
+                    return True
+            except OSError:
+                continue
+        return False
 
-    # Interactive Ctrl-C sends SIGINT to the whole foreground process group;
-    # ignoring SIGINT in the wrapper avoids double-signaling the child.
-    prev_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
-    prev_term = signal.signal(signal.SIGTERM, _forward_term)
+    def _forward_signal(signum: int, _frame: object) -> None:
+        if proc.poll() is not None:
+            return
+        if signum == signal.SIGINT:
+            try:
+                same_pgrp = os.getpgid(proc.pid) == os.getpgrp()
+            except OSError:
+                same_pgrp = False
+            # Interactive Ctrl-C already delivers SIGINT to the whole foreground
+            # process group; skip forwarding to avoid double-signaling the child.
+            if same_pgrp and _is_foreground_tty():
+                return
+        with contextlib.suppress(OSError):
+            proc.send_signal(signum)
+
+    prev_int = signal.signal(signal.SIGINT, _forward_signal)
+    prev_term = signal.signal(signal.SIGTERM, _forward_signal)
     try:
         rc = proc.wait()
     finally:
