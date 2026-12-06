@@ -29,7 +29,7 @@ case $- in
     fi
     alias ..='cd ..'
     alias ...='cd ../..'
-    alias rxs='/usr/bin/python3 "$HOME/.config/rex/osc7501-wrap.py"'
+    alias rxs='/usr/bin/python3 "${XDG_CONFIG_HOME:-$HOME/.config}/rex/osc7501-wrap.py"'
     if command -v atuin >/dev/null 2>&1 && [ -f "$_dotfiles_functions_dir/_atuin.bash" ]; then
       . "$_dotfiles_functions_dir/_atuin.bash"
       # Later startup files such as Omarchy may initialize FZF. Its empty

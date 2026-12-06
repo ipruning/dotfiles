@@ -349,12 +349,34 @@ def git(*args):
     p = subprocess.run(["git", "-C", repo_root, *args], capture_output=True, text=True)
     return p.returncode, p.stdout.strip(), p.stderr.strip()
 
-if os.path.isdir(wt_path):
-    rc = subprocess.run(["git", "-C", wt_path, "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True).returncode
-    if rc == 0:
-        print(json.dumps({"ok": True, "path": wt_path, "slug": slug, "branch": raw_branch, "reused": True}))
+def git_at(path, *args):
+    p = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True)
+    return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+def resolve_common_dir(path, raw):
+    return os.path.realpath(raw if os.path.isabs(raw) else os.path.join(path, raw))
+
+if os.path.exists(wt_path) or os.path.islink(wt_path):
+    if not os.path.isdir(wt_path):
+        print(json.dumps({"ok": False, "error": f"Path already exists and is not a directory: {wt_path}"}))
         sys.exit(0)
-    print(json.dumps({"ok": False, "error": f"Path already exists and is not a worktree: {wt_path}"}))
+    rc_top, wt_top, _ = git_at(wt_path, "rev-parse", "--show-toplevel")
+    if rc_top != 0 or os.path.realpath(wt_top) != os.path.realpath(wt_path):
+        print(json.dumps({"ok": False, "error": f"Path already exists and is not a worktree root: {wt_path}"}))
+        sys.exit(0)
+    rc_wc, wt_common, _ = git_at(wt_path, "rev-parse", "--git-common-dir")
+    rc_rc, repo_common, _ = git("rev-parse", "--git-common-dir")
+    if rc_wc != 0 or rc_rc != 0 or resolve_common_dir(wt_path, wt_common) != resolve_common_dir(repo_root, repo_common):
+        print(json.dumps({"ok": False, "error": f"Worktree path belongs to another repository: {wt_path}"}))
+        sys.exit(0)
+    rc_br, wt_branch, _ = git_at(wt_path, "rev-parse", "--abbrev-ref", "HEAD")
+    if rc_br != 0 or wt_branch != raw_branch:
+        print(json.dumps({
+            "ok": False,
+            "error": f"Worktree path {wt_path} is checked out on {wt_branch or 'detached HEAD'!r}, not {raw_branch!r}",
+        }))
+        sys.exit(0)
+    print(json.dumps({"ok": True, "path": wt_path, "slug": slug, "branch": wt_branch, "reused": True}))
     sys.exit(0)
 
 os.makedirs(worktrees_dir, exist_ok=True)
@@ -779,20 +801,25 @@ rex.action{
                 end
               end
               for _, entry in ipairs(res.ports) do
-                if entry.protocol == "tcp" and entry.port and not seen[entry.port] then
-                  seen[entry.port] = true
-                  local proc_name = process_label_for_port(proc_by_pid, entry.pid)
-                  local id = tostring(entry.port)
-                  local title = ":" .. id .. (proc_name and (" — " .. proc_name) or "")
-                  local pane_name = (blk.label and blk.label ~= "") and blk.label or "terminal"
-                  local addr = (entry.address or "127.0.0.1") .. ":" .. id
-                  by_id[id] = { port = entry.port, address = entry.address, block_id = blk.block_id }
-                  items[#items + 1] = {
-                    id = id,
-                    title = title,
-                    subtitle = addr .. " · " .. pane_name,
-                    icon = "globe",
-                  }
+                if entry.protocol == "tcp" and entry.port then
+                  local raw_addr = (type(entry.address) == "string" and entry.address ~= "") and entry.address or "127.0.0.1"
+                  local bare_addr = raw_addr:gsub("^%[", ""):gsub("%]$", "")
+                  local host_disp = bare_addr:find(":", 1, true) and ("[" .. bare_addr .. "]") or bare_addr
+                  local port_str = tostring(entry.port)
+                  local id = host_disp .. ":" .. port_str
+                  if not seen[id] then
+                    seen[id] = true
+                    local proc_name = process_label_for_port(proc_by_pid, entry.pid)
+                    local title = ":" .. port_str .. (proc_name and (" — " .. proc_name) or "")
+                    local pane_name = (blk.label and blk.label ~= "") and blk.label or "terminal"
+                    by_id[id] = { port = entry.port, address = bare_addr, block_id = blk.block_id }
+                    items[#items + 1] = {
+                      id = id,
+                      title = title,
+                      subtitle = id .. " · " .. pane_name,
+                      icon = "globe",
+                    }
+                  end
                 end
               end
             end
@@ -816,6 +843,18 @@ rex.action{
 
     local target = by_id[choice]
     local server_ref = server_ref_from_ctx(ctx)
+    local bind_addr = target.address or "127.0.0.1"
+    local connect_host
+    if bind_addr == "" or bind_addr == "0.0.0.0" or bind_addr == "*" then
+      connect_host = "127.0.0.1"
+    elseif bind_addr == "::" then
+      connect_host = "[::1]"
+    elseif bind_addr:find(":", 1, true) then
+      connect_host = "[" .. bind_addr .. "]"
+    else
+      connect_host = bind_addr
+    end
+
     local argv
     if server_ref then
       argv = { find_rex_bin(), "-S", server_ref }
@@ -823,19 +862,17 @@ rex.action{
         argv[#argv + 1] = "-s"
         argv[#argv + 1] = ctx.session_id
       end
-      local fwd_target = tostring(target.port)
-      if target.address and target.address ~= "" and target.address ~= "0.0.0.0" and target.address ~= "::" and target.address ~= "127.0.0.1" and target.address ~= "::1" then
-        if target.address:find(":", 1, true) then
-          fwd_target = "[" .. target.address .. "]:" .. tostring(target.port)
-        else
-          fwd_target = target.address .. ":" .. tostring(target.port)
-        end
+      local fwd_target
+      if bind_addr == "" or bind_addr == "0.0.0.0" or bind_addr == "*" or bind_addr == "127.0.0.1" then
+        fwd_target = tostring(target.port)
+      else
+        fwd_target = connect_host .. ":" .. tostring(target.port)
       end
       argv[#argv + 1] = "forward"
       argv[#argv + 1] = "open"
       argv[#argv + 1] = fwd_target
     else
-      local url = "http://127.0.0.1:" .. tostring(target.port)
+      local url = "http://" .. connect_host .. ":" .. tostring(target.port)
       local opener = file_exists("/usr/bin/open") and "/usr/bin/open" or "xdg-open"
       argv = { opener, url }
     end
@@ -848,7 +885,7 @@ rex.action{
     if not handle then
       error("Failed to open port: " .. tostring(serr), 0)
     end
-    return { port = target.port, server = server_ref or "local", pid = handle.pid }
+    return { port = target.port, address = bind_addr, server = server_ref or "local", pid = handle.pid }
   end,
 }
 

@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/python3 "${XDG_CONFIG_HOME:-$HOME/.config}/rex/osc7501-wrap.py" "$@"

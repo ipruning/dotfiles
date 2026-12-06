@@ -20,7 +20,7 @@ import stat
 import subprocess
 import sys
 import time
-from typing import Dict, List, Optional, Tuple
+from pathlib import Path
 
 UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -29,9 +29,12 @@ AMP_THREAD_RE = re.compile(
     r"^T-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 PS_BIN = shutil.which("ps") or "/bin/ps"
+_PS_ERRORS = (OSError, subprocess.SubprocessError)
+_JSON_ERRORS = (OSError, ValueError)
+_RUN_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
 
 
-def _ps_info(pid: int) -> Optional[Tuple[int, str, str]]:
+def _ps_info(pid: int) -> tuple[int, str, str] | None:
     """Return (ppid, tty, args) for pid in a single ps invocation, or None."""
     try:
         out = subprocess.check_output(
@@ -39,7 +42,7 @@ def _ps_info(pid: int) -> Optional[Tuple[int, str, str]]:
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
-    except Exception:
+    except _PS_ERRORS:
         return None
     if not out:
         return None
@@ -53,7 +56,7 @@ def _ps_info(pid: int) -> Optional[Tuple[int, str, str]]:
     return ppid, parts[1], parts[2].strip()
 
 
-def _resolve_tty(tty: str) -> Optional[str]:
+def _resolve_tty(tty: str) -> str | None:
     if not tty or tty in ("?", "??"):
         return None
     candidates = [f"/dev/{tty}"]
@@ -61,7 +64,7 @@ def _resolve_tty(tty: str) -> Optional[str]:
         candidates.append(f"/dev/tty{tty}")
     for path in candidates:
         try:
-            st = os.stat(path)
+            st = Path(path).stat()
             if stat.S_ISCHR(st.st_mode):
                 return path
         except OSError:
@@ -69,7 +72,7 @@ def _resolve_tty(tty: str) -> Optional[str]:
     return None
 
 
-def _split_args(raw: str) -> List[str]:
+def _split_args(raw: str) -> list[str]:
     if not raw:
         return []
     try:
@@ -78,7 +81,7 @@ def _split_args(raw: str) -> List[str]:
         return raw.split()
 
 
-def _is_interactive_owner(agent: str, tokens: List[str]) -> bool:
+def _is_interactive_owner(agent: str, tokens: list[str]) -> bool:
     if not tokens:
         return True
     rest = tokens[1:]
@@ -100,21 +103,22 @@ def _is_interactive_owner(agent: str, tokens: List[str]) -> bool:
         for tok in rest:
             if tok in ("--", "-i", "--prompt-interactive"):
                 break
-            if tok in ("-p", "--print", "--prompt") or tok.startswith(
-                ("--print=", "--prompt=")
-            ):
+            if tok in ("-p", "--print", "--prompt") or tok.startswith((
+                "--print=",
+                "--prompt=",
+            )):
                 return False
         return True
 
     if agent == "codex":
-        if rest and rest[0] in ("exec", "e", "app-server", "mcp-server", "review"):
-            return False
-        return True
+        return not (
+            rest and rest[0] in ("exec", "e", "app-server", "mcp-server", "review")
+        )
 
     return True
 
 
-def _find_owner(agent: str, start_pid: int) -> Optional[Tuple[int, str]]:
+def _find_owner(agent: str, start_pid: int) -> tuple[int, str] | None:
     """Walk ancestor processes to find the interactive CLI (pid, tty_path)."""
     pid = start_pid
     seen = set()
@@ -129,7 +133,7 @@ def _find_owner(agent: str, start_pid: int) -> Optional[Tuple[int, str]]:
         tty_path = _resolve_tty(tty)
         if tty_path:
             tokens = _split_args(raw_args)
-            argv0_base = os.path.basename(tokens[0]) if tokens else ""
+            argv0_base = Path(tokens[0]).name if tokens else ""
             if argv0_base == agent and _is_interactive_owner(agent, tokens):
                 return pid, tty_path
         pid = ppid
@@ -141,15 +145,15 @@ def _has_control_chars(value: str) -> bool:
 
 
 def _b64(value: str) -> str:
-    return base64.b64encode(value.encode("utf-8")).decode("ascii")
+    return base64.b64encode(value.encode()).decode("ascii")
 
 
 def _emit_osc7577(
     tty_path: str,
     owner_pid: int,
-    argv: List[str],
+    argv: list[str],
     token: str,
-    cwd: Optional[str] = None,
+    cwd: str | None = None,
 ) -> bool:
     if not argv or any(_has_control_chars(a) for a in argv):
         return False
@@ -158,10 +162,15 @@ def _emit_osc7577(
         f"time={int(time.time())}",
         "argv=" + ",".join(_b64(a) for a in argv),
     ]
-    if cwd and os.path.isabs(cwd) and os.path.isdir(cwd) and not _has_control_chars(cwd):
+    if (
+        cwd
+        and Path(cwd).is_absolute()
+        and Path(cwd).is_dir()
+        and not _has_control_chars(cwd)
+    ):
         parts.append(f"cwd={_b64(cwd)}")
     body = ":".join(parts)
-    mac = hashlib.sha256(f"{body}:{token}".encode("utf-8")).hexdigest()
+    mac = hashlib.sha256(f"{body}:{token}".encode()).hexdigest()
     seq = f"\x1b]7577;{body}:mac={mac}\x1b\\".encode("ascii")
 
     fd = os.open(tty_path, os.O_WRONLY | os.O_NOCTTY)
@@ -172,7 +181,7 @@ def _emit_osc7577(
     return True
 
 
-def _read_stdin_json() -> Dict[str, object]:
+def _read_stdin_json() -> dict[str, object]:
     if sys.stdin.isatty():
         return {}
     try:
@@ -181,49 +190,49 @@ def _read_stdin_json() -> Dict[str, object]:
             return {}
         parsed = json.loads(raw)
         return parsed if isinstance(parsed, dict) else {}
-    except Exception:
+    except _JSON_ERRORS:
         return {}
 
 
 def _run(
     agent: str,
-    explicit_id: Optional[str],
-    explicit_cwd: Optional[str],
+    explicit_id: str | None,
+    explicit_cwd: str | None,
     start_pid: int,
-) -> None:
+) -> bool:
     token = os.environ.get("OSC7577_TOKEN")
     if not token:
-        return
+        return False
 
-    payload: Dict[str, object] = {} if explicit_id else _read_stdin_json()
+    payload: dict[str, object] = {} if explicit_id else _read_stdin_json()
 
     if agent == "agy":
         conv_id = explicit_id or payload.get("conversationId")
         if not isinstance(conv_id, str) or not UUID_RE.match(conv_id):
-            return
+            return False
         argv = ["agy", "--resume", conv_id]
         cwd_val = explicit_cwd or payload.get("cwd")
     elif agent == "codex":
         session_id = explicit_id or payload.get("session_id")
         if not isinstance(session_id, str) or not UUID_RE.match(session_id):
-            return
+            return False
         argv = ["codex", "resume", session_id]
         cwd_val = explicit_cwd or payload.get("cwd")
     elif agent == "amp":
         thread_id = explicit_id or payload.get("thread_id")
         if not isinstance(thread_id, str) or not AMP_THREAD_RE.match(thread_id):
-            return
+            return False
         argv = ["amp", "threads", "continue", thread_id]
         cwd_val = explicit_cwd or payload.get("cwd")
     else:
-        return
+        return False
 
     owner = _find_owner(agent, start_pid)
     if not owner:
-        return
+        return False
     owner_pid, tty_path = owner
     cwd = cwd_val if isinstance(cwd_val, str) else None
-    _emit_osc7577(tty_path, owner_pid, argv, token, cwd=cwd)
+    return _emit_osc7577(tty_path, owner_pid, argv, token, cwd=cwd)
 
 
 def main() -> int:
@@ -233,17 +242,21 @@ def main() -> int:
     parser.add_argument("--cwd", dest="explicit_cwd", default=None)
     parser.add_argument("--pid", dest="start_pid", type=int, default=0)
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--strict-exit", action="store_true")
     args = parser.parse_args()
 
+    emitted = False
     try:
         start_pid = args.start_pid if args.start_pid > 1 else os.getppid()
-        _run(args.agent, args.explicit_id, args.explicit_cwd, start_pid)
-    except Exception:
-        pass
+        emitted = _run(args.agent, args.explicit_id, args.explicit_cwd, start_pid)
+    except _RUN_ERRORS:
+        emitted = False
 
     if args.agent == "agy" and not args.quiet:
         sys.stdout.write("{}\n")
         sys.stdout.flush()
+    if args.strict_exit and not emitted:
+        return 1
     return 0
 
 

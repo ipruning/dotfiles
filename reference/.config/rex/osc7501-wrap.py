@@ -8,29 +8,32 @@ untouched even when piped. Stdlib-only and Python 3.9+ compatible.
 from __future__ import annotations
 
 import base64
+import contextlib
 import os
 import signal
 import subprocess
 import sys
 import time
-from typing import List, Optional
+from pathlib import Path
 
 
 def _b64(text: str) -> str:
     cleaned = "".join(
         ch if not (ord(ch) <= 0x1F or 0x7F <= ord(ch) <= 0x9F) else " " for ch in text
     ).strip()
-    return base64.b64encode(cleaned[:512].encode("utf-8")).decode("ascii")
+    return base64.b64encode(cleaned[:512].encode()).decode("ascii")
 
 
 def _safe_app(name: str) -> str:
     filtered = "".join(
-        ch for ch in os.path.basename(name) if ch.isalnum() or ch in ("-", "_", ".")
+        ch
+        for ch in Path(name).name
+        if ch.isascii() and (ch.isalnum() or ch in ("-", "_", "."))
     )
     return filtered[:64] or "cmd"
 
 
-def _emit(state: str, app: str, msg: str, title: Optional[str] = None) -> None:
+def _emit(state: str, app: str, msg: str, title: str | None = None) -> None:
     parts = [f"state={state}", f"app={app}"]
     if title:
         parts.append(f"title={_b64(title)}")
@@ -42,15 +45,14 @@ def _emit(state: str, app: str, msg: str, title: Optional[str] = None) -> None:
     except OSError:
         return
     try:
-        os.write(fd, seq)
-    except OSError:
-        pass
+        with contextlib.suppress(OSError):
+            os.write(fd, seq)
     finally:
         os.close(fd)
 
 
 def _fmt_elapsed(seconds: float) -> str:
-    sec = int(round(seconds))
+    sec = round(seconds)
     if sec < 60:
         return f"{sec}s"
     mins, rem = divmod(sec, 60)
@@ -60,9 +62,9 @@ def _fmt_elapsed(seconds: float) -> str:
     return f"{hours}h {rem_mins}m" if rem_mins else f"{hours}h"
 
 
-def _parse(argv: List[str]) -> tuple[Optional[str], Optional[str], List[str]]:
-    app: Optional[str] = None
-    title: Optional[str] = None
+def _parse(argv: list[str]) -> tuple[str | None, str | None, list[str]]:
+    app: str | None = None
+    title: str | None = None
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -93,23 +95,27 @@ def main() -> int:
         return 2
 
     app = _safe_app(app_arg or cmd[0])
-    display = title or " ".join(cmd)
+    # Never echo full argv into Rex Activity unless the caller explicitly passes --title.
+    display = title or Path(cmd[0]).name or app
     start = time.monotonic()
     _emit("working", app, display, title=title)
 
     try:
         proc = subprocess.Popen(cmd)
     except OSError as exc:
-        _emit("error", app, f"{display} failed to start ({exc.strerror or exc})", title=title)
+        _emit(
+            "error",
+            app,
+            f"{display} failed to start ({exc.strerror or exc})",
+            title=title,
+        )
         print(f"rxs: {cmd[0]}: {exc.strerror or exc}", file=sys.stderr)
         return 126 if isinstance(exc, PermissionError) else 127
 
     def _forward_term(signum: int, _frame: object) -> None:
         if proc.poll() is None:
-            try:
+            with contextlib.suppress(OSError):
                 proc.send_signal(signum)
-            except OSError:
-                pass
 
     # Interactive Ctrl-C sends SIGINT to the whole foreground process group;
     # ignoring SIGINT in the wrapper avoids double-signaling the child.
@@ -125,7 +131,9 @@ def main() -> int:
     if rc == 0:
         _emit("done", app, f"{display} ({elapsed})", title=title)
     elif rc < 0:
-        _emit("error", app, f"{display} killed by signal {-rc} ({elapsed})", title=title)
+        _emit(
+            "error", app, f"{display} killed by signal {-rc} ({elapsed})", title=title
+        )
         return 128 + (-rc)
     else:
         _emit("error", app, f"{display} failed (exit {rc}, {elapsed})", title=title)
