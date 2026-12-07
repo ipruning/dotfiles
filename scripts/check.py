@@ -3,6 +3,7 @@
 import argparse
 import ast
 import concurrent.futures
+import hashlib
 import json
 import os
 import platform
@@ -52,6 +53,61 @@ HOME_LINK_SKIP_DIRS = frozenset({
     ".cursor",
 })
 MACOS_ONLY_PREFIXES = ("/Applications/", "/opt/homebrew")
+# SHA-256 of macOS `/etc/zshrc` mirrored in pure Zsh inside `reference/.zshrc`.
+MACOS_ETC_ZSHRC_SHA256 = (
+    "4d1ab5704f9d167a042fecac0d056c8a79a8ebd71e032d3489536c8db9ffe3e0"
+)
+
+
+def check_macos_global_zshrc(
+    path: Path = Path("/etc/zshrc"),
+    *,
+    expected_sha256: str = MACOS_ETC_ZSHRC_SHA256,
+) -> list[tuple[str, str]]:
+    """Warn if macOS `/etc/zshrc` diverges from the pure-Zsh mirror in reference/.zshrc."""
+    if not path.exists():
+        return [
+            (
+                "WARN",
+                f"zsh.global_zshrc: missing {path} (review mirror in reference/.zshrc)",
+            )
+        ]
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as error:
+        return [("WARN", f"zsh.global_zshrc: unreadable {path} ({error})")]
+    if digest != expected_sha256:
+        msg = (
+            f"zsh.global_zshrc: {path} changed "
+            f"(sha256={digest[:12]}, mirrored={expected_sha256[:12]}); "
+            "review mirror in reference/.zshrc and update MACOS_ETC_ZSHRC_SHA256"
+        )
+        return [("WARN", msg)]
+    return []
+
+
+def _check_generated_zwc(gen_dir: Path) -> list[tuple[str, str]]:
+    stale: list[str] = []
+    for source in sorted(gen_dir.glob("*.zsh")):
+        if not source.is_file():
+            continue
+        zwc = source.with_name(f"{source.name}.zwc")
+        try:
+            if (
+                zwc.is_symlink()
+                or not zwc.is_file()
+                or zwc.stat().st_mtime_ns < source.stat().st_mtime_ns
+            ):
+                stale.append(source.name)
+        except OSError:
+            stale.append(source.name)
+    if stale:
+        msg = (
+            f"generated.zwc: missing or stale bytecode for {', '.join(stale)} "
+            "(run mise run generate -- --offline --apply)"
+        )
+        return [("WARN", msg)]
+    return []
 
 
 def _check_git_private(home: Path) -> list[tuple[str, str]]:
@@ -647,7 +703,10 @@ def run_check(
         lambda: _check_skillshare(home),
     ]
     if sys_name == "Darwin":
-        tasks.append(lambda: _check_macos_services(repo_root, executable_finder))
+        tasks.extend((
+            lambda: _check_macos_services(repo_root, executable_finder),
+            check_macos_global_zshrc,
+        ))
     if not policy.audit_only:
         tasks.append(lambda: _check_optional_tools(sys_name, executable_finder))
         gen_dir = repo_root / "generated/functions"
@@ -656,6 +715,8 @@ def run_check(
                 "WARN",
                 f"generated: missing {gen_dir} (run mise run generate -- --apply)",
             ))
+        elif executable_finder("zsh") is not None:
+            tasks.append(lambda d=gen_dir: _check_generated_zwc(d))
     if include_doctor:
 
         def _lint_task() -> list[tuple[str, str]]:

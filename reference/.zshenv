@@ -67,3 +67,12 @@ export HOMEBREW_NO_ANALYTICS=1
 # `reference/.zshenv.private.tpl.zsh`; repository tasks never inject secrets.
 # Missing private env must not break PATH bootstrap or non-interactive shells.
 [[ -r "$HOME/.zshenv.private.zsh" ]] && source "$HOME/.zshenv.private.zsh"
+
+# macOS `/etc/zshrc` forks `$(locale LC_CTYPE)` on every interactive start.
+# Skip it for non-login interactive shells here (login shells defer this to
+# `.zprofile` so `/etc/zprofile` still runs); `.zshrc` mirrors its defaults
+# in pure Zsh and restores `global_rcs`.
+if [[ ${OSTYPE:-} == darwin* && -o interactive && ! -o login && -o global_rcs && -r ${ZDOTDIR:-$HOME}/.zshrc ]]; then
+  _dotfiles_skipped_global_zshrc=1
+  setopt no_global_rcs
+fi

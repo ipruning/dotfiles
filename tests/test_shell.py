@@ -7,6 +7,7 @@ import select
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 import tomllib
 from pathlib import Path
@@ -14,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from scripts.common import REPO_ROOT
+from scripts.generate import GenerateSpec, guarded_activation
 
 
 def _run_pty_zsh(env: dict[str, str], command: str, timeout: float = 8.0) -> str:
@@ -108,6 +110,137 @@ def test_zsh_startup_and_lazy_compinit_in_real_pty(tmp_path: Path) -> None:
     assert "STUB=0 Q=0" in out, out
     assert "COMP=_demo_comp" in out, out
     assert "backward-kill-word" in out, out
+
+
+def test_zsh_atuin_prepare_search_index_deferred_to_tty(tmp_path: Path) -> None:
+    if not shutil.which("zsh"):
+        pytest.skip("zsh not installed")
+
+    fake_root = tmp_path / "dotfiles"
+    shutil.copytree(REPO_ROOT / "shell", fake_root / "shell")
+    (fake_root / "generated/functions").mkdir(parents=True)
+    marker = tmp_path / "index_warmed"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_atuin = fake_bin / "atuin"
+    fake_atuin.write_text(
+        f'#!/bin/sh\n[ "$1" = "__internal" ] && [ "$2" = "prepare-search-index" ] && echo warmed > {shlex.quote(str(marker))}\n'
+    )
+    fake_atuin.chmod(0o755)
+
+    stub_atuin = guarded_activation(
+        GenerateSpec("function.atuin", "atuin", (str(fake_atuin),)),
+        "__atuin_search_cmd() {\natuin history start\n}\n"
+        "(ATUIN_SHELL=zsh atuin __internal prepare-search-index >/dev/null 2>&1 &)\n",
+    )
+    (fake_root / "generated/functions/_atuin.zsh").write_text(stub_atuin)
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".zshenv").symlink_to(REPO_ROOT / "reference/.zshenv")
+    (home / ".zshrc").symlink_to(REPO_ROOT / "reference/.zshrc")
+    env = {
+        "HOME": str(home),
+        "ZDOTDIR": str(home),
+        "DOTFILES_ROOT": str(fake_root),
+        "DOTFILES_ATUIN_USE_SHIM": "1",
+        "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "TERM": "xterm-256color",
+    }
+
+    # Non-TTY `zsh -i -c` must not spawn prepare-search-index.
+    r = subprocess.run(
+        ["zsh", "-i", "-c", "exit"],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert r.returncode == 0, r.stderr
+    time.sleep(0.1)
+    assert not marker.exists()
+
+    # Interactive PTY runs prepare-search-index inside zle-line-init and cleans up helper.
+    out = _run_pty_zsh(
+        env,
+        'print -r -- "HELPER=$+functions[_dotfiles_atuin_prepare_search_index]"',
+    )
+    assert "HELPER=0" in out, out
+    deadline = time.monotonic() + 2.0
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert marker.read_text().strip() == "warmed"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS /etc/zshrc mirror")
+def test_macos_pure_zsh_global_zshrc_mirror(tmp_path: Path) -> None:
+    fake_root = tmp_path / "dotfiles"
+    shutil.copytree(REPO_ROOT / "shell", fake_root / "shell")
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in (".zshenv", ".zprofile", ".zshrc"):
+        (home / name).symlink_to(REPO_ROOT / "reference" / name)
+
+    base_env = {
+        "HOME": str(home),
+        "ZDOTDIR": str(home),
+        "DOTFILES_ROOT": str(fake_root),
+        "PATH": "/usr/bin:/bin",
+        "TERM": "xterm-256color",
+    }
+    probe = (
+        'print -r -- "GRCS=$([[ -o global_rcs ]] && echo 1 || echo 0) '
+        "MARK=$+_dotfiles_skipped_global_zshrc "
+        "COMB=$([[ -o combining_chars ]] && echo 1 || echo 0) "
+        "HIST=${HISTFILE}:${HISTSIZE}:${SAVEHIST} "
+        "LOG=${+dis_builtins[log]} "
+        'KEYDEL=${+key[Delete]}"'
+    )
+
+    # Non-login interactive UTF-8 shell mirrors /etc/zshrc and restores global_rcs.
+    r_utf8 = subprocess.run(
+        ["/bin/zsh", "-i", "-c", probe],
+        env={**base_env, "LANG": "en_US.UTF-8"},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert (
+        f"GRCS=1 MARK=0 COMB=1 HIST={home}/.zsh_history:2000:1000 LOG=1 KEYDEL=1"
+        in r_utf8.stdout
+    ), r_utf8.stdout
+
+    # Non-UTF-8 locale leaves COMBINING_CHARS off (matching `/usr/bin/locale LC_CTYPE`).
+    r_c = subprocess.run(
+        ["/bin/zsh", "-i", "-c", probe],
+        env={**base_env, "LANG": "C"},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "GRCS=1 MARK=0 COMB=0" in r_c.stdout, r_c.stdout
+
+    # Login interactive shell still runs /etc/zprofile (`path_helper` adds /usr/sbin) and restores global_rcs.
+    r_login = subprocess.run(
+        ["/bin/zsh", "-l", "-i", "-c", f'{probe}; print -r -- "P=$PATH"'],
+        env={**base_env, "LANG": "en_US.UTF-8"},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "GRCS=1 MARK=0 COMB=1" in r_login.stdout, r_login.stdout
+    assert "/usr/sbin" in r_login.stdout, r_login.stdout
+
+    # Explicit --no-globalrcs must remain off.
+    r_nog = subprocess.run(
+        ["/bin/zsh", "--no-globalrcs", "-i", "-c", probe],
+        env={**base_env, "LANG": "en_US.UTF-8"},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "GRCS=0 MARK=0" in r_nog.stdout, r_nog.stdout
 
 
 def test_zsh_atuin_uuidv7_and_prompt_env_cache(tmp_path: Path) -> None:

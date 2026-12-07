@@ -263,11 +263,26 @@ def guarded_activation(spec: GenerateSpec, output: str) -> str:
         if spec.name == "function.atuin":
             rewritten = rewritten.replace(
                 "PATH='$PATH' ATUIN_SESSION=", "PATH=${(qq)PATH} ATUIN_SESSION="
+            ).replace(
+                "(ATUIN_SHELL=zsh _dotfiles_atuin __internal prepare-search-index >/dev/null 2>&1 &)",
+                """\
+_dotfiles_atuin_prepare_search_index() {
+    (ATUIN_SHELL=zsh _dotfiles_atuin __internal prepare-search-index >/dev/null 2>&1 &)
+}
+if [[ -o zle && -t 0 && -t 1 ]] && (( ! $+functions[_dotfiles_load_zle_plugins] )); then
+    _dotfiles_atuin_prepare_search_index
+fi""",
             )
         else:
             rewritten = rewritten.replace(
                 "ATUIN_QUERY=$READLINE_LINE atuin search ",
                 "ATUIN_QUERY=$READLINE_LINE _dotfiles_atuin search ",
+            ).replace(
+                "(ATUIN_SHELL=bash _dotfiles_atuin __internal prepare-search-index >/dev/null 2>&1 &)",
+                """\
+if [[ -t 0 && -t 1 ]]; then
+    (ATUIN_SHELL=bash _dotfiles_atuin __internal prepare-search-index >/dev/null 2>&1 &)
+fi""",
             )
         return (
             """\
@@ -475,6 +490,42 @@ def _sync_plugin(spec: GenerateSpec, home: Path, *, network: bool, apply: bool) 
     return f"CLONED  {spec.name} ({spec.revision[:10]})"
 
 
+def _zwc_path(target: Path) -> Path:
+    return target.with_name(f"{target.name}.zwc")
+
+
+def _compile_zsh_functions(
+    zsh: str, targets: list[Path], home: Path
+) -> tuple[str, bool]:
+    to_compile: list[Path] = []
+    for target in targets:
+        if not target.is_file():
+            continue
+        zwc = _zwc_path(target)
+        if zwc.is_symlink():
+            return f"ERROR   zcompile: refusing symlink target {zwc}", True
+        if not zwc.is_file() or zwc.stat().st_mtime_ns < target.stat().st_mtime_ns:
+            to_compile.append(target)
+    if not to_compile:
+        return "UNCHANGED zcompile", False
+    r = run_process_group(
+        (
+            zsh,
+            "-fc",
+            'for f in "$@"; do zcompile -- "$f" || exit 1; done',
+            "_",
+            *(str(p) for p in to_compile),
+        ),
+        cwd=home,
+        timeout_seconds=30,
+    )
+    if r.returncode != 0:
+        for target in to_compile:
+            _zwc_path(target).unlink(missing_ok=True)
+        return f"ERROR   zcompile: {r.stderr.strip()}", True
+    return f"UPDATED zcompile ({len(to_compile)} files)", False
+
+
 def _run_generator(spec: GenerateSpec, home: Path) -> tuple[str, bool]:
     assert spec.target is not None
     r = run_process_group(
@@ -492,6 +543,10 @@ def _run_generator(spec: GenerateSpec, home: Path) -> tuple[str, bool]:
     payload = content.encode()
     if spec.target.is_file() and spec.target.read_bytes() == payload:
         return f"UNCHANGED {spec.name}", False
+    if spec.target.suffix == ".zsh":
+        zwc = _zwc_path(spec.target)
+        if not zwc.is_symlink():
+            zwc.unlink(missing_ok=True)
     atomic_write_bytes(spec.target, payload)
     return f"UPDATED {spec.name} -> {spec.target}", True
 
@@ -559,11 +614,32 @@ def run_generate(
         for name, target, is_comp in stale_targets:
             try:
                 target.unlink(missing_ok=True)
+                if target.suffix == ".zsh":
+                    _zwc_path(target).unlink(missing_ok=True)
                 messages.append(f"REMOVED {name} ({target})")
                 if is_comp:
                     completions_changed = True
             except OSError as error:
                 messages.append(f"ERROR   remove {name}: {error}")
+                failed = True
+
+    zsh_func_targets = [
+        spec.target
+        for spec in specs
+        if spec.name.startswith("function.")
+        and spec.target is not None
+        and spec.target.suffix == ".zsh"
+    ]
+    if zsh_func_targets and (zsh := finder("zsh")):
+        if not apply:
+            messages.append("PLANNED zcompile: generated/functions/*.zsh")
+        else:
+            try:
+                zmsg, zfailed = _compile_zsh_functions(zsh, zsh_func_targets, home)
+                messages.append(zmsg)
+                failed = failed or zfailed
+            except (OSError, subprocess.TimeoutExpired) as error:
+                messages.append(f"ERROR   zcompile: {error}")
                 failed = True
 
     if finder("git"):

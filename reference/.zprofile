@@ -9,3 +9,10 @@
 if [[ -n $SSH_CONNECTION && -t 0 ]] && ! security show-keychain-info ~/Library/Keychains/login.keychain-db 2>/dev/null; then
     security unlock-keychain ~/Library/Keychains/login.keychain-db
 fi
+
+# Skip macOS `/etc/zshrc` now that `/etc/zprofile` has run; `.zshrc` mirrors
+# its defaults in pure Zsh and restores `global_rcs` before `/etc/zlogin`.
+if [[ ${OSTYPE:-} == darwin* && -o interactive && -o global_rcs && -r ${ZDOTDIR:-$HOME}/.zshrc ]]; then
+    _dotfiles_skipped_global_zshrc=1
+    setopt no_global_rcs
+fi

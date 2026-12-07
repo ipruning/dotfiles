@@ -5,6 +5,47 @@ if [[ -n $ZSH_TRACE_STARTUP ]]; then
   PS4='+$EPOCHREALTIME> '
 fi
 
+# Pure-Zsh mirror of macOS `/etc/zshrc` when `.zshenv` or `.zprofile` skipped
+# it to avoid the per-start `$(locale LC_CTYPE)` subprocess fork. Drift against
+# `/etc/zshrc` is flagged by `MACOS_ETC_ZSHRC_SHA256` in `scripts/check.py`.
+if (( ${+_dotfiles_skipped_global_zshrc} )); then
+  unset _dotfiles_skipped_global_zshrc
+  setopt global_rcs
+  if [[ ! -x /usr/bin/locale || ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} == (UTF-8|*.UTF-8) ]]; then
+    setopt COMBINING_CHARS
+  fi
+  disable log
+  HISTFILE=${ZDOTDIR:-$HOME}/.zsh_history
+  HISTSIZE=2000
+  SAVEHIST=1000
+  setopt BEEP
+  if [[ -r ${ZDOTDIR:-$HOME}/.zkbd/${TERM}-${VENDOR} ]]; then
+    source "${ZDOTDIR:-$HOME}/.zkbd/${TERM}-${VENDOR}"
+  else
+    typeset -g -A key
+    () {
+      local cap name
+      for cap name in \
+        kf1 F1 kf2 F2 kf3 F3 kf4 F4 kf5 F5 \
+        kf6 F6 kf7 F7 kf8 F8 kf9 F9 kf10 F10 \
+        kf11 F11 kf12 F12 kf13 F13 kf14 F14 kf15 F15 \
+        kf16 F16 kf17 F17 kf18 F18 kf19 F19 kf20 F20 \
+        kbs Backspace kich1 Insert kdch1 Delete khome Home kend End \
+        kpp PageUp knp PageDown kcuu1 Up kcub1 Left kcud1 Down kcuf1 Right
+      do
+        [[ -n ${terminfo[$cap]:-} ]] && key[$name]=$terminfo[$cap]
+      done
+    }
+  fi
+  [[ -n ${key[Delete]:-} ]] && bindkey "${key[Delete]}" delete-char
+  [[ -n ${key[Home]:-} ]] && bindkey "${key[Home]}" beginning-of-line
+  [[ -n ${key[End]:-} ]] && bindkey "${key[End]}" end-of-line
+  [[ -n ${key[Up]:-} ]] && bindkey "${key[Up]}" up-line-or-search
+  [[ -n ${key[Down]:-} ]] && bindkey "${key[Down]}" down-line-or-search
+  PS1="%n@%m %1~ %# "
+  [[ -n ${TERM_PROGRAM:-} && -r "/etc/zshrc_$TERM_PROGRAM" ]] && source "/etc/zshrc_$TERM_PROGRAM"
+fi
+
 typeset -U path
 typeset -U fpath
 
