@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -500,20 +500,60 @@ def _zwc_path(target: Path) -> Path:
     return target.with_name(f"{target.name}.zwc")
 
 
+def stale_zsh_bytecode(
+    zsh: str, sources: Sequence[Path], *, cwd: Path | None = None
+) -> tuple[list[Path], list[Path]]:
+    """Return `(stale_sources, symlink_zwcs)` checking mtime and `zcompile -t` ABI."""
+    stale: list[Path] = []
+    symlinks: list[Path] = []
+    candidates: list[tuple[Path, Path]] = []
+    for source in sources:
+        if not source.is_file():
+            continue
+        zwc = _zwc_path(source)
+        if zwc.is_symlink():
+            symlinks.append(zwc)
+            continue
+        try:
+            if not zwc.is_file() or zwc.stat().st_mtime_ns < source.stat().st_mtime_ns:
+                stale.append(source)
+            else:
+                candidates.append((source, zwc))
+        except OSError:
+            stale.append(source)
+    if candidates:
+        try:
+            r = run_process_group(
+                (
+                    zsh,
+                    "-fc",
+                    'for f in "$@"; do zcompile -t -- "$f" >/dev/null 2>&1 || printf "%s\\0" "$f"; done',
+                    "_",
+                    *(str(zwc) for _, zwc in candidates),
+                ),
+                cwd=cwd or Path.home(),
+                timeout_seconds=15,
+            )
+            if r.returncode != 0:
+                stale.extend(source for source, _ in candidates)
+            elif r.stdout:
+                bad = {item for item in r.stdout.split("\0") if item}
+                stale.extend(source for source, zwc in candidates if str(zwc) in bad)
+        except OSError, subprocess.TimeoutExpired:
+            stale.extend(source for source, _ in candidates)
+    return stale, symlinks
+
+
 def _compile_zsh_functions(
     zsh: str, targets: list[Path], home: Path
 ) -> tuple[str, bool]:
-    to_compile: list[Path] = []
-    for target in targets:
-        if not target.is_file():
-            continue
-        zwc = _zwc_path(target)
-        if zwc.is_symlink():
-            return f"ERROR   zcompile: refusing symlink target {zwc}", True
-        if not zwc.is_file() or zwc.stat().st_mtime_ns < target.stat().st_mtime_ns:
-            to_compile.append(target)
+    to_compile, symlinks = stale_zsh_bytecode(zsh, targets, cwd=home)
+    if symlinks:
+        return f"ERROR   zcompile: refusing symlink target {symlinks[0]}", True
     if not to_compile:
         return "UNCHANGED zcompile", False
+    for target in to_compile:
+        _zwc_path(target).unlink(missing_ok=True)
     r = run_process_group(
         (
             zsh,

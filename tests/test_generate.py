@@ -338,6 +338,25 @@ def test_run_generate_compiles_and_cleans_zsh_zwc(tmp_path: Path) -> None:
     assert rc_again == 0, again_msgs
     assert any("UNCHANGED zcompile" in m for m in again_msgs)
 
+    # Incompatible read-only bytecode (e.g. after a Zsh upgrade) is rebuilt without leaving `.zwc.old`.
+    zwc.unlink()
+    zwc.write_bytes(b"stale-abi")
+    zwc.chmod(0o444)
+    rc_abi, abi_msgs = run_generate(
+        repo, home, apply=True, network=False, executable_finder=with_zoxide
+    )
+    assert rc_abi == 0, abi_msgs
+    assert any("UPDATED zcompile (1 files)" in m for m in abi_msgs)
+    assert not (repo / "generated/functions/_zoxide.zsh.zwc.old").exists()
+    assert (
+        subprocess.run(
+            [zsh, "-fc", f'zcompile -t -- "{zwc}"'],
+            check=False,
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+
     # Updating generated source replaces bytecode immediately.
     fake_zoxide.write_text("#!/bin/sh\nprintf 'j() { echo v2; }\\n'\n")
     rc_upd, upd_msgs = run_generate(

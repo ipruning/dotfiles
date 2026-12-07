@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.common import MACOS_ETC_ZSHRC_STAMP, REPO_ROOT
+from scripts.common import MACOS_ETC_ZSHRC_STAMP, REPO_ROOT, format_stat_stamp
 from scripts.generate import GenerateSpec, guarded_activation
 
 
@@ -180,19 +180,27 @@ def test_macos_pure_zsh_global_zshrc_mirror(tmp_path: Path) -> None:
     (fake_root / "generated").mkdir()
     etc_st = Path("/etc/zshrc").stat()
     stamp = fake_root / "generated" / MACOS_ETC_ZSHRC_STAMP
-    stamp.write_text(
-        f"{etc_st.st_dev}:{etc_st.st_ino}:{etc_st.st_size}:{int(etc_st.st_mtime)}\n"
-    )
+    stamp.write_text(format_stat_stamp(etc_st))
     home = tmp_path / "home"
     home.mkdir()
     for name in (".zshenv", ".zprofile", ".zshrc"):
         (home / name).symlink_to(REPO_ROOT / "reference" / name)
 
+    # Probe whether native `/etc/zshrc` ran its unprefixed `locale LC_CTYPE` fork.
+    locale_marker = tmp_path / "native_locale_called"
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_locale = fake_bin / "locale"
+    fake_locale.write_text(
+        f'#!/bin/sh\necho called > {shlex.quote(str(locale_marker))}\nexec /usr/bin/locale "$@"\n'
+    )
+    fake_locale.chmod(0o755)
+
     base_env = {
         "HOME": str(home),
         "ZDOTDIR": str(home),
         "DOTFILES_ROOT": str(fake_root),
-        "PATH": "/usr/bin:/bin",
+        "PATH": f"{fake_bin}:/usr/bin:/bin",
         "TERM": "xterm-256color",
     }
     probe = (
@@ -205,7 +213,7 @@ def test_macos_pure_zsh_global_zshrc_mirror(tmp_path: Path) -> None:
         'KEYDEL=${+key[Delete]}"'
     )
 
-    # Non-login interactive UTF-8 shell mirrors /etc/zshrc, restores global_rcs, and cleans helper.
+    # Non-login interactive UTF-8 shell mirrors /etc/zshrc without running `locale`.
     r_utf8 = subprocess.run(
         ["/bin/zsh", "-i", "-c", probe],
         env={**base_env, "LANG": "en_US.UTF-8"},
@@ -217,6 +225,7 @@ def test_macos_pure_zsh_global_zshrc_mirror(tmp_path: Path) -> None:
         f"GRCS=1 MARK=0 FN=0 COMB=1 HIST={home}/.zsh_history:2000:1000 LOG=1 KEYDEL=1"
         in r_utf8.stdout
     ), r_utf8.stdout
+    assert not locale_marker.exists()
 
     # Locale edge cases must match `/usr/bin/locale LC_CTYPE` exactly.
     for extra_env in (
@@ -271,34 +280,44 @@ def test_macos_pure_zsh_global_zshrc_mirror(tmp_path: Path) -> None:
     )
     assert "GRCS=0 MARK=0 FN=0" in r_nog.stdout, r_nog.stdout
 
-    # Stale stamp (e.g. after macOS updates /etc/zshrc) keeps global_rcs enabled for native /etc/zshrc.
-    stamp.write_text("0:0:0:0\n")
-    custom_home = tmp_path / "stale_home"
-    custom_home.mkdir()
-    (custom_home / ".zshenv").symlink_to(REPO_ROOT / "reference/.zshenv")
-    (custom_home / ".zprofile").symlink_to(REPO_ROOT / "reference/.zprofile")
-    (custom_home / ".zshrc").write_text(
-        "if (( ${+_dotfiles_skipped_global_zshrc} )); then print SKIPPED; else print NATIVE; fi\n"
-        'print -r -- "GRCS=$([[ -o global_rcs ]] && echo 1 || echo 0)"\n'
+    # Unexported LANG in .zshenv.private.zsh must NOT turn on COMBINING_CHARS.
+    priv = home / ".zshenv.private.zsh"
+    priv.write_text("LANG=en_US.UTF-8\n")
+    try:
+        r_unexp = subprocess.run(
+            ["/bin/zsh", "-i", "-c", probe],
+            env=base_env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert "GRCS=1 MARK=0 FN=0 COMB=0" in r_unexp.stdout, r_unexp.stdout
+    finally:
+        priv.unlink()
+
+    # Stale ctime alone invalidates the stamp and falls back to native `/etc/zshrc`.
+    stamp.write_text(
+        f"{etc_st.st_dev}:{etc_st.st_ino}:{etc_st.st_size}:{int(etc_st.st_mtime)}:{int(etc_st.st_ctime) + 1}\n"
     )
+    locale_marker.unlink(missing_ok=True)
     r_stale = subprocess.run(
-        ["/bin/zsh", "-l", "-i", "-c", "exit"],
-        env={**base_env, "HOME": str(custom_home), "ZDOTDIR": str(custom_home)},
+        ["/bin/zsh", "-i", "-c", probe],
+        env={**base_env, "LANG": "en_US.UTF-8"},
         check=True,
         capture_output=True,
         text=True,
     )
-    assert "NATIVE" in r_stale.stdout and "GRCS=1" in r_stale.stdout, r_stale.stdout
+    assert "GRCS=1 MARK=0 FN=0 COMB=1" in r_stale.stdout, r_stale.stdout
+    assert locale_marker.exists()
 
-    # Custom/copied `.zshrc` without the restore block must never disable global_rcs even with valid stamp.
-    stamp.write_text(
-        f"{etc_st.st_dev}:{etc_st.st_ino}:{etc_st.st_size}:{int(etc_st.st_mtime)}\n"
-    )
+    # Custom/unlinked `.zshrc` (even with the restore line inside a comment) keeps global_rcs enabled.
+    stamp.write_text(format_stat_stamp(etc_st))
     unlinked_home = tmp_path / "unlinked_home"
     unlinked_home.mkdir()
-    shutil.copy2(REPO_ROOT / "reference/.zshenv", unlinked_home / ".zshenv")
-    shutil.copy2(REPO_ROOT / "reference/.zprofile", unlinked_home / ".zprofile")
+    (unlinked_home / ".zshenv").symlink_to(REPO_ROOT / "reference/.zshenv")
+    (unlinked_home / ".zprofile").symlink_to(REPO_ROOT / "reference/.zprofile")
     (unlinked_home / ".zshrc").write_text(
+        "# if (( ${+_dotfiles_skipped_global_zshrc} )); then\n"
         'print -r -- "GRCS=$([[ -o global_rcs ]] && echo 1 || echo 0) MARK=$+_dotfiles_skipped_global_zshrc"\n'
     )
     for flags in (["-i", "-c", "exit"], ["-l", "-i", "-c", "exit"]):

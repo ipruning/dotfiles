@@ -24,9 +24,11 @@ from .common import (
     canonical_mise_executable,
     canonical_mise_path,
     expand_home,
+    format_stat_stamp,
     git_includes_private,
     load_host_policy,
 )
+from .generate import stale_zsh_bytecode
 from .lint import host_bound_paths, lint_repo
 from .sync import inspect_drift
 
@@ -81,12 +83,11 @@ def check_macos_global_zshrc(
         msg = (
             f"zsh.global_zshrc: {path} changed "
             f"(sha256={digest[:12]}, mirrored={expected_sha256[:12]}); "
-            "native /etc/zshrc fallback is active; review mirror in reference/.zshrc "
-            "and update MACOS_ETC_ZSHRC_SHA256"
+            "review mirror in reference/.zshrc and update MACOS_ETC_ZSHRC_SHA256"
         )
         return [("WARN", msg)]
     if stamp_path is not None:
-        expected_stamp = f"{st.st_dev}:{st.st_ino}:{st.st_size}:{int(st.st_mtime)}\n"
+        expected_stamp = format_stat_stamp(st)
         try:
             current = (
                 None
@@ -104,25 +105,17 @@ def check_macos_global_zshrc(
     return []
 
 
-def _check_generated_zwc(gen_dir: Path) -> list[tuple[str, str]]:
-    stale: list[str] = []
-    for source in sorted(gen_dir.glob("*.zsh")):
-        if not source.is_file():
-            continue
-        zwc = source.with_name(f"{source.name}.zwc")
-        try:
-            if (
-                zwc.is_symlink()
-                or not zwc.is_file()
-                or zwc.stat().st_mtime_ns < source.stat().st_mtime_ns
-            ):
-                stale.append(source.name)
-        except OSError:
-            stale.append(source.name)
-    if stale:
+def _check_generated_zwc(gen_dir: Path, zsh: str, home: Path) -> list[tuple[str, str]]:
+    sources = sorted(gen_dir.glob("*.zsh"))
+    stale_sources, symlink_zwcs = stale_zsh_bytecode(zsh, sources, cwd=home)
+    names = sorted({
+        *(p.name for p in stale_sources),
+        *(p.name.removesuffix(".zwc") for p in symlink_zwcs),
+    })
+    if names:
         msg = (
-            f"generated.zwc: missing or stale bytecode for {', '.join(stale)} "
-            "(run mise run generate -- --offline --apply)"
+            f"generated.zwc: missing, stale, or incompatible bytecode for "
+            f"{', '.join(names)} (run mise run generate -- --offline --apply)"
         )
         return [("WARN", msg)]
     return []
@@ -738,8 +731,8 @@ def run_check(
                 "WARN",
                 f"generated: missing {gen_dir} (run mise run generate -- --apply)",
             ))
-        elif executable_finder("zsh") is not None:
-            tasks.append(lambda d=gen_dir: _check_generated_zwc(d))
+        elif zsh_exe := executable_finder("zsh"):
+            tasks.append(lambda d=gen_dir, z=zsh_exe: _check_generated_zwc(d, z, home))
     if include_doctor:
 
         def _lint_task() -> list[tuple[str, str]]:

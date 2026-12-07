@@ -15,33 +15,46 @@ unset _dotfiles_zshenv_src _dotfiles_zshenv_dir
 if (( ${+_dotfiles_skipped_global_zshrc} )); then
   unset _dotfiles_skipped_global_zshrc
   setopt global_rcs
-  # Fast-path only locale setups known to match macOS `/usr/bin/locale LC_CTYPE`;
-  # fall back to `/usr/bin/locale` for everything else (e.g. `LANG=UTF-8`,
-  # invalid `LANG`/`LC_*` overrides that cause `setlocale(LC_ALL, "")` to fail).
+  # Fast-path only exported locale setups known to match macOS `/usr/bin/locale LC_CTYPE`;
+  # fall back to `/usr/bin/locale` when any locale parameter is unexported, `PATH_LOCALE`
+  # is set, or values are outside the known-good set (e.g. `LANG=UTF-8`).
   if [[ ! -x /usr/bin/locale ]]; then
     setopt COMBINING_CHARS
-  elif [[ -n ${LC_ALL:-} ]]; then
-    if [[ $LC_ALL == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 && -f /usr/share/locale/$LC_ALL/LC_CTYPE ]]; then
-      setopt COMBINING_CHARS
-    elif [[ $LC_ALL != (C|POSIX) && $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; then
-      setopt COMBINING_CHARS
-    fi
-  elif [[ -z ${LC_COLLATE:-}${LC_MONETARY:-}${LC_NUMERIC:-}${LC_TIME:-}${LC_MESSAGES:-} ]]; then
-    if [[ -z ${LC_CTYPE:-} ]]; then
-      if [[ ${LANG:-} == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 && -f /usr/share/locale/$LANG/LC_CTYPE ]]; then
-        setopt COMBINING_CHARS
-      elif [[ -n ${LANG:-} && $LANG != (C|POSIX) && $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; then
+  else
+    () {
+      local v
+      for v in LC_ALL LC_CTYPE LANG LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES; do
+        if (( ${(P)+v} )) && [[ ${(Pt)v} != *export* ]]; then
+          [[ $(/usr/bin/locale LC_CTYPE) == UTF-8 ]] && setopt COMBINING_CHARS
+          return
+        fi
+      done
+      if [[ -n ${PATH_LOCALE:-} ]]; then
+        [[ $(/usr/bin/locale LC_CTYPE) == UTF-8 ]] && setopt COMBINING_CHARS
+      elif [[ -n ${LC_ALL:-} ]]; then
+        if [[ $LC_ALL == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 && -f /usr/share/locale/$LC_ALL/LC_CTYPE ]]; then
+          setopt COMBINING_CHARS
+        elif [[ $LC_ALL != (C|POSIX) && $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; then
+          setopt COMBINING_CHARS
+        fi
+      elif [[ -z ${LC_COLLATE:-}${LC_MONETARY:-}${LC_NUMERIC:-}${LC_TIME:-}${LC_MESSAGES:-} ]]; then
+        if [[ -z ${LC_CTYPE:-} ]]; then
+          if [[ ${LANG:-} == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 && -f /usr/share/locale/$LANG/LC_CTYPE ]]; then
+            setopt COMBINING_CHARS
+          elif [[ -n ${LANG:-} && $LANG != (C|POSIX) && $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; then
+            setopt COMBINING_CHARS
+          fi
+        elif [[ ( $LC_CTYPE == UTF-8 || $LC_CTYPE == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 ) \
+             && -f /usr/share/locale/$LC_CTYPE/LC_CTYPE \
+             && ( -z ${LANG:-} || $LANG == (C|POSIX) || ( $LANG == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 && -f /usr/share/locale/$LANG/LC_CTYPE ) ) ]]; then
+          setopt COMBINING_CHARS
+        elif [[ $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; then
+          setopt COMBINING_CHARS
+        fi
+      elif [[ $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; then
         setopt COMBINING_CHARS
       fi
-    elif [[ ( $LC_CTYPE == UTF-8 || $LC_CTYPE == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 ) \
-         && -f /usr/share/locale/$LC_CTYPE/LC_CTYPE \
-         && ( -z ${LANG:-} || $LANG == (C|POSIX) || ( $LANG == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 && -f /usr/share/locale/$LANG/LC_CTYPE ) ) ]]; then
-      setopt COMBINING_CHARS
-    elif [[ $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; then
-      setopt COMBINING_CHARS
-    fi
-  elif [[ $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; then
-    setopt COMBINING_CHARS
+    }
   fi
   disable log
   HISTFILE=${ZDOTDIR:-$HOME}/.zsh_history

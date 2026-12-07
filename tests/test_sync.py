@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from scripts.common import (
     REPO_ROOT,
     HostPolicyError,
     HostPolicyMutationError,
+    format_stat_stamp,
     load_host_policy,
     policy_path,
 )
@@ -419,15 +421,23 @@ def test_check_macos_global_zshrc_and_generated_zwc(tmp_path: Path) -> None:
     )
     assert len(missing_stamp) == 1 and "stamp" in missing_stamp[0][1]
     st = altered.stat()
-    stamp.write_text(f"{st.st_dev}:{st.st_ino}:{st.st_size}:{int(st.st_mtime)}\n")
+    stamp.write_text(format_stat_stamp(st))
     assert (
         check_macos_global_zshrc(
             altered, expected_sha256=sample_digest, stamp_path=stamp
         )
         == []
     )
+    # Changing ctime invalidates the stamp even if size and mtime match.
+    stamp.write_text(
+        f"{st.st_dev}:{st.st_ino}:{st.st_size}:{int(st.st_mtime)}:{int(st.st_ctime) + 1}\n"
+    )
+    stale_ctime = check_macos_global_zshrc(
+        altered, expected_sha256=sample_digest, stamp_path=stamp
+    )
+    assert len(stale_ctime) == 1 and "stamp" in stale_ctime[0][1]
 
-    # Stale or missing .zwc sidecar warns when zsh is present.
+    # Stale, missing, or ABI-incompatible .zwc sidecar warns when zsh is present.
     repo = _make_mini_repo(tmp_path / "zwc_repo")
     home = tmp_path / "zwc_home"
     (home / ".local/bin").mkdir(parents=True)
@@ -438,11 +448,12 @@ def test_check_macos_global_zshrc_and_generated_zwc(tmp_path: Path) -> None:
     gen_dir.mkdir(parents=True)
     src = gen_dir / "_demo.zsh"
     src.write_text(":\n")
+    real_zsh = shutil.which("zsh")
 
     def finder(tool: str) -> str | None:
-        return (
-            "/usr/bin/true" if tool in {"git", "mise", "uv", "python", "zsh"} else None
-        )
+        if tool == "zsh":
+            return real_zsh or "/usr/bin/true"
+        return "/usr/bin/true" if tool in {"git", "mise", "uv", "python"} else None
 
     rc, issues = run_check(repo, home, system_name="Linux", executable_finder=finder)
     assert rc == 0
@@ -452,7 +463,19 @@ def test_check_macos_global_zshrc_and_generated_zwc(tmp_path: Path) -> None:
     )
 
     zwc = gen_dir / "_demo.zsh.zwc"
-    zwc.write_bytes(b"fake")
+    if real_zsh:
+        # Incompatible / corrupt bytecode fails `zcompile -t` even when newer.
+        zwc.write_bytes(b"not-valid-zwc")
+        _, issues_bad = run_check(
+            repo, home, system_name="Linux", executable_finder=finder
+        )
+        assert any(
+            lvl == "WARN" and "generated.zwc" in msg and "_demo.zsh" in msg
+            for lvl, msg in issues_bad
+        )
+        subprocess.run([real_zsh, "-fc", f'zcompile -- "{src}"'], check=True)
+    else:
+        zwc.write_bytes(b"fake")
     _, issues_fresh = run_check(
         repo, home, system_name="Linux", executable_finder=finder
     )

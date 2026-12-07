@@ -25,12 +25,19 @@ MACOS_ETC_ZSHRC_SHA256 = (
 MACOS_ETC_ZSHRC_STAMP = "macos-etc-zshrc.stamp"
 
 
+def format_stat_stamp(st: os.stat_result) -> str:
+    """Format `dev:ino:size:mtime:ctime\\n` for `/etc/zshrc` fast-path verification."""
+    return (
+        f"{st.st_dev}:{st.st_ino}:{st.st_size}:{int(st.st_mtime)}:{int(st.st_ctime)}\n"
+    )
+
+
 def macos_etc_zshrc_stamp_value(
     path: Path = Path("/etc/zshrc"),
     *,
     expected_sha256: str = MACOS_ETC_ZSHRC_SHA256,
 ) -> str | None:
-    """Return `dev:ino:size:mtime\\n` when `path` matches `expected_sha256`, else None."""
+    """Return `format_stat_stamp` when `path` matches `expected_sha256`, else None."""
     try:
         with path.open("rb") as fh:
             st = os.fstat(fh.fileno())
@@ -39,7 +46,7 @@ def macos_etc_zshrc_stamp_value(
         return None
     if digest != expected_sha256:
         return None
-    return f"{st.st_dev}:{st.st_ino}:{st.st_size}:{int(st.st_mtime)}\n"
+    return format_stat_stamp(st)
 
 
 class HostPolicyError(ValueError):
