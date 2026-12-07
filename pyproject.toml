@@ -27,7 +27,24 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.ruff]
-extend-exclude = ["*.md", "services/macos-session-health"]
+extend-exclude = [
+    "*.md",
+    "reference/.config/mise/locks",
+    "services/macos-session-health",
+]
+extend-include = [
+    "commands/autocorrect-text",
+    "commands/get-transcript",
+    "commands/pmt",
+    "commands/ports",
+    "commands/scratch",
+    "commands/skillshare-source",
+    "commands/ttok",
+    "services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog",
+    "services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog-test",
+    "services/macos-maxfiles/macos-maxfiles",
+    "services/macos-maxfiles/macos-maxfiles-test",
+]
 preview = true
 target-version = "py315"
 

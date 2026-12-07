@@ -109,7 +109,8 @@ run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.lint shell "$@"'
 [tasks.format]
 description = "Check Python, Lua, TOML, and Markdown formatting and style"
 run = [
-    '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.lint python',
+    "ruff check --force-exclude",
+    "ruff format --check --force-exclude",
     "stylua --allow-hidden --check reference",
     # Keep offline checks independent of each host's cached schemas.
     "tombi format --check --offline --no-cache",
@@ -124,35 +125,7 @@ run = "pytest"
 
 [tasks.test-services]
 description = "Run the service test suites (macOS only)"
-run = """
-set -e
-if [ "$(uname)" != Darwin ]; then
-  echo "skipped: service suites are macOS-only"
-  exit 0
-fi
-"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -c '
-import concurrent.futures, subprocess, sys
-suites = [
-    "services/macos-session-health/macos-session-health-notification-test.py",
-    "services/macos-session-health/macos-session-health-test",
-    "services/macos-maxfiles/macos-maxfiles-test",
-    "services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog-test",
-]
-with concurrent.futures.ThreadPoolExecutor(max_workers=len(suites)) as pool:
-    results = list(pool.map(lambda s: (s, subprocess.run([sys.executable, "-B", s], capture_output=True, text=True)), suites))
-exit_code = 0
-for suite, res in results:
-    if res.stdout:
-        sys.stdout.write(res.stdout)
-    if res.stderr:
-        sys.stderr.write(res.stderr)
-    if res.returncode != 0:
-        detail = f"signal {-res.returncode}" if res.returncode < 0 else f"exit {res.returncode}"
-        print(f"FAILED {suite} ({detail})", file=sys.stderr)
-        exit_code = 128 + (-res.returncode) if res.returncode < 0 else res.returncode
-sys.exit(exit_code)
-'
-"""
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.lint services'
 
 [tasks.typecheck]
 description = "Check Python types"

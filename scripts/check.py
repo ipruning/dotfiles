@@ -24,7 +24,7 @@ from .common import (
     git_includes_private,
     load_host_policy,
 )
-from .lint import host_bound_paths, lint_repo
+from .lint import lint_repo
 from .sync import inspect_drift
 
 HOME_LINK_SKIP_DIRS = frozenset({
@@ -51,7 +51,6 @@ HOME_LINK_SKIP_DIRS = frozenset({
     ".vscode",
     ".cursor",
 })
-MACOS_ONLY_PREFIXES = ("/Applications/", "/opt/homebrew")
 
 
 def _check_git_private(home: Path) -> list[tuple[str, str]]:
@@ -185,48 +184,6 @@ def _check_optional_tools(
     for tool, hint in optional:
         if executable_finder(tool) is None:
             issues.append(("WARN", f"optional.{tool}: missing ({hint})"))
-    return issues
-
-
-def _check_host_paths(
-    repo_root: Path, home: Path, system_name: str
-) -> list[tuple[str, str]]:
-    issues: list[tuple[str, str]] = []
-    ref_root = repo_root / "reference"
-    xdg_raw = (
-        os.environ.get("XDG_CONFIG_HOME", "").strip()
-        if home.resolve() == Path.home().resolve()
-        else ""
-    )
-    xdg = Path(xdg_raw).expanduser() if xdg_raw else home / ".config"
-    for bound in host_bound_paths(repo_root, reference_only=True):
-        if bound.kind == "dotfiles_root":
-            continue
-        if system_name != "Darwin" and bound.raw.startswith(MACOS_ONLY_PREFIXES):
-            continue
-        try:
-            rel = bound.source.relative_to(ref_root)
-        except ValueError:
-            continue
-        live = (
-            xdg.joinpath(*rel.parts[1:])
-            if rel.parts and rel.parts[0] == ".config"
-            else home / rel
-        )
-        if not (live.exists() or live.is_symlink()):
-            continue
-        raw = bound.raw.replace("\\ ", " ")
-        if raw.startswith("/Applications/") and ".app/" in raw:
-            raw = raw[: raw.index(".app/") + len(".app")]
-        for prefix in ("$HOME/", "${HOME}/"):
-            if raw.startswith(prefix):
-                target = home / raw[len(prefix) :]
-                break
-        else:
-            target = expand_home(raw, home)
-        if not target.exists():
-            loc = f"{live}:{bound.line}" if bound.line else str(live)
-            issues.append(("WARN", f"host_paths: {loc} -> missing {bound.raw}"))
     return issues
 
 
@@ -642,7 +599,6 @@ def run_check(
     tasks = [
         lambda: _check_mise(home),
         lambda: _check_git_private(home),
-        lambda: _check_host_paths(repo_root, home, sys_name),
         lambda: _check_dangling_repo_links(repo_root, home, sys_name),
         lambda: _check_skillshare(home),
     ]

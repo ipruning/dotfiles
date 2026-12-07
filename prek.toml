@@ -12,7 +12,7 @@ pass_filenames = false
 [[repos.hooks]]
 id = "gitleaks-push"
 name = "Gitleaks push range"
-entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked python -m scripts.lint secrets-push"
+entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked python -B -m scripts.lint secrets-push"
 language = "system"
 stages = ["pre-push"]
 pass_filenames = false
@@ -23,7 +23,9 @@ id = "ruff-check"
 name = "Ruff lint"
 entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked ruff check --force-exclude"
 language = "system"
-types_or = ["python", "pyproject"]
+stages = ["pre-commit"]
+files = '(\.py$|^pyproject\.toml$|^commands/|^services/)'
+pass_filenames = false
 require_serial = true
 
 [[repos.hooks]]
@@ -31,7 +33,9 @@ id = "ruff-format"
 name = "Ruff format"
 entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked ruff format --check --force-exclude"
 language = "system"
-types = ["python"]
+stages = ["pre-commit"]
+files = '(\.py$|^pyproject\.toml$|^commands/|^services/)'
+pass_filenames = false
 require_serial = true
 
 [[repos.hooks]]
@@ -39,12 +43,14 @@ id = "stylua"
 name = "StyLua format"
 entry = "stylua --check"
 language = "system"
+stages = ["pre-commit"]
 types = ["lua"]
 
 [[repos.hooks]]
 id = "ty"
 name = "ty typecheck"
-entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked ty check"
+entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked ty check scripts tests"
 language = "system"
+stages = ["pre-commit"]
+files = '(\.py$|^pyproject\.toml$)'
 pass_filenames = false
-always_run = true

@@ -10,7 +10,6 @@ import tomllib
 from pathlib import Path
 
 from scripts.common import REPO_ROOT
-from scripts.lint import python_files
 
 
 def _write_exec(path: Path, body: str) -> Path:
@@ -319,11 +318,26 @@ def test_pep723_scripts_match_uv_lock_and_python_targets() -> None:
                     feature_version=(3, 11),
                 )
 
-    discovered = {p.relative_to(REPO_ROOT).as_posix() for p in python_files(REPO_ROOT)}
-    assert "scripts/lint.py" in discovered
-    assert "tests/test_commands.py" in discovered
-    assert "commands/autocorrect-text" in discovered
-    assert "commands/skillshare-source" in discovered
-    assert "reference/.config/rex/osc7501-wrap.py" in discovered
-    assert "services/macos-maxfiles/macos-maxfiles" in discovered
-    assert not any(p.startswith("services/macos-session-health/") for p in discovered)
+    ruff_cfg = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["tool"]["ruff"]
+    included = set(ruff_cfg["extend-include"])
+    expected_extensionless: set[str] = set()
+    for base in (REPO_ROOT / "commands", REPO_ROOT / "services"):
+        for path in base.rglob("*"):
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if (
+                rel.startswith("services/macos-session-health/")
+                or path.suffix
+                or path.is_symlink()
+                or not path.is_file()
+            ):
+                continue
+            head = path.read_text(errors="replace").splitlines()[:2]
+            first = head[0] if head else ""
+            second = head[1] if len(head) >= 2 else ""
+            if first.startswith("#!") and (
+                "python" in first
+                or "uv run" in first
+                or second.lstrip().startswith(('""":', "''':"))
+            ):
+                expected_extensionless.add(rel)
+    assert included == expected_extensionless
