@@ -351,3 +351,37 @@ def test_rollout_hosts_preview_and_apply_summary(
     assert len(seen_cmds) == 1
     assert "git pull --ff-only" in seen_cmds[0][-1]
     assert "mise run -q generate" not in seen_cmds[0][-1]
+    assert "mise run -q check >/dev/null" not in seen_cmds[0][-1]
+    assert "mise run -q verify >/dev/null" not in seen_cmds[0][-1]
+
+    # Remote `check` WARN lines must surface instead of being swallowed.
+    monkeypatch.setattr(
+        host.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd,
+            0,
+            "WARN    optional.btop: missing\n12345678 drift=0 warn=1 verified\n",
+            "",
+        ),
+    )
+    rc_warn, warn_lines = rollout_hosts(
+        tmp_path, apply=True, host_filter=("h1",), hosts=targets
+    )
+    assert rc_warn == 0
+    assert any("warn=1 verified" in ln for ln in warn_lines)
+    assert any("WARN    optional.btop: missing" in ln for ln in warn_lines)
+
+    # Stdout-only failure details (e.g. pytest/ruff) must be preserved on error.
+    monkeypatch.setattr(
+        host.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd, 1, "FAILED tests/test_sync.py::test_demo\n", ""
+        ),
+    )
+    rc_err, err_lines = rollout_hosts(
+        tmp_path, apply=True, host_filter=("h1",), hosts=targets
+    )
+    assert rc_err == 1
+    assert any("FAILED tests/test_sync.py::test_demo" in ln for ln in err_lines)
