@@ -445,6 +445,7 @@ def _check_uv_audit(repo_root: Path, uv_exe: str) -> list[Issue]:
                 uv_exe,
                 "audit",
                 "--locked",
+                "--no-cache",
                 "--preview-features",
                 "audit-command",
                 "--preview-features",

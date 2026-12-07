@@ -372,7 +372,25 @@ def test_rollout_hosts_preview_and_apply_summary(
     assert any("warn=1 verified" in ln for ln in warn_lines)
     assert any("WARN    optional.btop: missing" in ln for ln in warn_lines)
 
-    # Stdout-only failure details (e.g. pytest/ruff) must be preserved on error.
+    # Stderr verify failure must not be displaced by earlier stdout WARN lines.
+    monkeypatch.setattr(
+        host.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd,
+            1,
+            "\n".join(f"WARN    old warning {i}" for i in range(6)) + "\n",
+            "FAILED tests/test_sync.py::test_demo\n",
+        ),
+    )
+    rc_both, both_lines = rollout_hosts(
+        tmp_path, apply=True, host_filter=("h1",), hosts=targets
+    )
+    assert rc_both == 1
+    assert both_lines[0] == "ERROR   h1: FAILED tests/test_sync.py::test_demo"
+    assert not any("old warning" in ln for ln in both_lines)
+
+    # Stdout-only failure details fall back cleanly when stderr is empty.
     monkeypatch.setattr(
         host.subprocess,
         "run",

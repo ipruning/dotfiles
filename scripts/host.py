@@ -327,12 +327,13 @@ def _rollout_one(
     except (OSError, subprocess.TimeoutExpired) as error:
         return False, [f"ERROR   {host.alias}: {error}"]
     if r.returncode != 0:
-        combined = [
-            ln for ln in (r.stderr + "\n" + r.stdout).splitlines() if ln.strip()
-        ]
-        if not combined:
+        # Prefer stderr (`verify` redirects 2>&1 there; `check` WARN lines stay on stdout).
+        err_lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
+        out_lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+        source = err_lines or out_lines
+        if not source:
             return False, [f"ERROR   {host.alias}: ssh exited {r.returncode}"]
-        tail = combined[-5:]
+        tail = source[-5:]
         return False, [
             f"ERROR   {host.alias}: {tail[-1]}",
             *(f"        {host.alias}: {ln}" for ln in tail[:-1]),
