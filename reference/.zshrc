@@ -5,6 +5,80 @@ if [[ -n $ZSH_TRACE_STARTUP ]]; then
   PS4='+$EPOCHREALTIME> '
 fi
 
+(( $+functions[_dotfiles_should_skip_global_zshrc] )) && unfunction _dotfiles_should_skip_global_zshrc
+unset _dotfiles_zshenv_src _dotfiles_zshenv_dir
+
+# Pure-Zsh mirror of macOS `/etc/zshrc` when `.zshenv` or `.zprofile` skipped
+# it to avoid the per-start `$(locale LC_CTYPE)` subprocess fork. Drift against
+# `/etc/zshrc` invalidates `generated/macos-etc-zshrc.stamp` (falling back to
+# native `/etc/zshrc`) and is flagged via `MACOS_ETC_ZSHRC_SHA256` in `scripts/common.py`.
+if (( ${+_dotfiles_skipped_global_zshrc} )); then
+  unset _dotfiles_skipped_global_zshrc
+  setopt global_rcs
+  # Fast-path only exported locale setups known to match macOS `/usr/bin/locale LC_CTYPE`;
+  # fall back to `/usr/bin/locale` when any locale parameter is unexported, `PATH_LOCALE`
+  # is set, or values are outside the known-good set (e.g. `LANG=UTF-8`).
+  if [[ ! -x /usr/bin/locale ]] || () {
+    local v
+    for v in LC_ALL LC_CTYPE LANG LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES; do
+      if (( ${(P)+v} )) && [[ ${(Pt)v} != *export* ]]; then
+        [[ $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]
+        return
+      fi
+    done
+    if [[ -n ${PATH_LOCALE:-} ]]; then
+      [[ $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]
+    elif [[ -n ${LC_ALL:-} ]]; then
+      [[ $LC_ALL == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 && -f /usr/share/locale/$LC_ALL/LC_CTYPE ]] \
+        || { [[ $LC_ALL != (C|POSIX) && $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; }
+    elif [[ -z ${LC_COLLATE:-}${LC_MONETARY:-}${LC_NUMERIC:-}${LC_TIME:-}${LC_MESSAGES:-} ]]; then
+      if [[ -z ${LC_CTYPE:-} ]]; then
+        [[ ${LANG:-} == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 && -f /usr/share/locale/$LANG/LC_CTYPE ]] \
+          || { [[ -n ${LANG:-} && $LANG != (C|POSIX) && $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; }
+      else
+        [[ ( $LC_CTYPE == UTF-8 || $LC_CTYPE == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 ) \
+          && -f /usr/share/locale/$LC_CTYPE/LC_CTYPE \
+          && ( -z ${LANG:-} || $LANG == (C|POSIX) || ( $LANG == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 && -f /usr/share/locale/$LANG/LC_CTYPE ) ) ]] \
+          || [[ $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]
+      fi
+    else
+      [[ $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]
+    fi
+  }; then
+    setopt COMBINING_CHARS
+  fi
+  disable log
+  HISTFILE=${ZDOTDIR:-$HOME}/.zsh_history
+  HISTSIZE=2000
+  SAVEHIST=1000
+  setopt BEEP
+  if [[ -r ${ZDOTDIR:-$HOME}/.zkbd/${TERM}-${VENDOR} ]]; then
+    source "${ZDOTDIR:-$HOME}/.zkbd/${TERM}-${VENDOR}"
+  else
+    typeset -g -A key
+    () {
+      local cap name
+      for cap name in \
+        kf1 F1 kf2 F2 kf3 F3 kf4 F4 kf5 F5 \
+        kf6 F6 kf7 F7 kf8 F8 kf9 F9 kf10 F10 \
+        kf11 F11 kf12 F12 kf13 F13 kf14 F14 kf15 F15 \
+        kf16 F16 kf17 F17 kf18 F18 kf19 F19 kf20 F20 \
+        kbs Backspace kich1 Insert kdch1 Delete khome Home kend End \
+        kpp PageUp knp PageDown kcuu1 Up kcub1 Left kcud1 Down kcuf1 Right
+      do
+        [[ -n ${terminfo[$cap]:-} ]] && key[$name]=$terminfo[$cap]
+      done
+    }
+  fi
+  [[ -n ${key[Delete]:-} ]] && bindkey "${key[Delete]}" delete-char
+  [[ -n ${key[Home]:-} ]] && bindkey "${key[Home]}" beginning-of-line
+  [[ -n ${key[End]:-} ]] && bindkey "${key[End]}" end-of-line
+  [[ -n ${key[Up]:-} ]] && bindkey "${key[Up]}" up-line-or-search
+  [[ -n ${key[Down]:-} ]] && bindkey "${key[Down]}" down-line-or-search
+  PS1="%n@%m %1~ %# "
+  [[ -n ${TERM_PROGRAM:-} && -r "/etc/zshrc_$TERM_PROGRAM" ]] && source "/etc/zshrc_$TERM_PROGRAM"
+fi
+
 typeset -U path
 typeset -U fpath
 

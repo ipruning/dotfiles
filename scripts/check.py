@@ -3,6 +3,7 @@
 import argparse
 import ast
 import concurrent.futures
+import hashlib
 import json
 import os
 import platform
@@ -15,15 +16,19 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from .common import (
+    MACOS_ETC_ZSHRC_SHA256,
+    MACOS_ETC_ZSHRC_STAMP,
     REPO_ROOT,
     ExecutableFinder,
     HostPolicyError,
     canonical_mise_executable,
     canonical_mise_path,
     expand_home,
+    format_stat_stamp,
     git_includes_private,
     load_host_policy,
 )
+from .generate import stale_zsh_bytecode
 from .lint import host_bound_paths, lint_repo
 from .sync import inspect_drift
 
@@ -52,6 +57,68 @@ HOME_LINK_SKIP_DIRS = frozenset({
     ".cursor",
 })
 MACOS_ONLY_PREFIXES = ("/Applications/", "/opt/homebrew")
+
+
+def check_macos_global_zshrc(
+    path: Path = Path("/etc/zshrc"),
+    *,
+    expected_sha256: str = MACOS_ETC_ZSHRC_SHA256,
+    stamp_path: Path | None = None,
+) -> list[tuple[str, str]]:
+    """Warn if macOS `/etc/zshrc` diverges from reference/.zshrc or its stamp is stale."""
+    if not path.exists():
+        return [
+            (
+                "WARN",
+                f"zsh.global_zshrc: missing {path} (review mirror in reference/.zshrc)",
+            )
+        ]
+    try:
+        with path.open("rb") as fh:
+            st = os.fstat(fh.fileno())
+            digest = hashlib.sha256(fh.read()).hexdigest()
+    except OSError as error:
+        return [("WARN", f"zsh.global_zshrc: unreadable {path} ({error})")]
+    if digest != expected_sha256:
+        msg = (
+            f"zsh.global_zshrc: {path} changed "
+            f"(sha256={digest[:12]}, mirrored={expected_sha256[:12]}); "
+            "review mirror in reference/.zshrc and update MACOS_ETC_ZSHRC_SHA256"
+        )
+        return [("WARN", msg)]
+    if stamp_path is not None:
+        expected_stamp = format_stat_stamp(st).encode("ascii")
+        try:
+            current = (
+                None
+                if stamp_path.is_symlink() or not stamp_path.is_file()
+                else stamp_path.read_bytes()
+            )
+        except OSError:
+            current = None
+        if current != expected_stamp:
+            msg = (
+                f"zsh.global_zshrc: missing or stale stamp {stamp_path} "
+                "(run mise run generate -- --offline --apply)"
+            )
+            return [("WARN", msg)]
+    return []
+
+
+def _check_generated_zwc(gen_dir: Path) -> list[tuple[str, str]]:
+    # Metadata-only so read-only `check`/`doctor` never invoke `zsh` (which reads `/etc/zshenv`).
+    stale_sources, symlink_zwcs = stale_zsh_bytecode(sorted(gen_dir.glob("*.zsh")))
+    names = sorted({
+        *(p.name for p in stale_sources),
+        *(p.name.removesuffix(".zwc") for p in symlink_zwcs),
+    })
+    if names:
+        msg = (
+            f"generated.zwc: missing or stale bytecode for {', '.join(names)} "
+            "(run mise run generate -- --offline --apply)"
+        )
+        return [("WARN", msg)]
+    return []
 
 
 def _check_git_private(home: Path) -> list[tuple[str, str]]:
@@ -647,7 +714,15 @@ def run_check(
         lambda: _check_skillshare(home),
     ]
     if sys_name == "Darwin":
-        tasks.append(lambda: _check_macos_services(repo_root, executable_finder))
+        stamp_path = (
+            None
+            if policy.audit_only
+            else repo_root / "generated" / MACOS_ETC_ZSHRC_STAMP
+        )
+        tasks.extend((
+            lambda: _check_macos_services(repo_root, executable_finder),
+            lambda sp=stamp_path: check_macos_global_zshrc(stamp_path=sp),
+        ))
     if not policy.audit_only:
         tasks.append(lambda: _check_optional_tools(sys_name, executable_finder))
         gen_dir = repo_root / "generated/functions"
@@ -656,6 +731,8 @@ def run_check(
                 "WARN",
                 f"generated: missing {gen_dir} (run mise run generate -- --apply)",
             ))
+        elif executable_finder("zsh") is not None:
+            tasks.append(lambda d=gen_dir: _check_generated_zwc(d))
     if include_doctor:
 
         def _lint_task() -> list[tuple[str, str]]:

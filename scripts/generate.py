@@ -2,23 +2,29 @@
 
 import argparse
 import concurrent.futures
+import contextlib
+import fcntl
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from .common import (
+    MACOS_ETC_ZSHRC_STAMP,
     REPO_ROOT,
     ExecutableFinder,
     HostPolicyError,
     atomic_write_bytes,
     canonical_mise_executable,
+    macos_etc_zshrc_stamp_value,
     require_mutation_allowed,
     run_process_group,
 )
@@ -263,11 +269,26 @@ def guarded_activation(spec: GenerateSpec, output: str) -> str:
         if spec.name == "function.atuin":
             rewritten = rewritten.replace(
                 "PATH='$PATH' ATUIN_SESSION=", "PATH=${(qq)PATH} ATUIN_SESSION="
+            ).replace(
+                "(ATUIN_SHELL=zsh _dotfiles_atuin __internal prepare-search-index >/dev/null 2>&1 &)",
+                """\
+_dotfiles_atuin_prepare_search_index() {
+    (ATUIN_SHELL=zsh _dotfiles_atuin __internal prepare-search-index >/dev/null 2>&1 &)
+}
+if [[ -o zle && -t 0 && -t 1 ]] && (( ! $+functions[_dotfiles_load_zle_plugins] )); then
+    _dotfiles_atuin_prepare_search_index
+fi""",
             )
         else:
             rewritten = rewritten.replace(
                 "ATUIN_QUERY=$READLINE_LINE atuin search ",
                 "ATUIN_QUERY=$READLINE_LINE _dotfiles_atuin search ",
+            ).replace(
+                "(ATUIN_SHELL=bash _dotfiles_atuin __internal prepare-search-index >/dev/null 2>&1 &)",
+                """\
+if [[ -t 0 && -t 1 ]]; then
+    (ATUIN_SHELL=bash _dotfiles_atuin __internal prepare-search-index >/dev/null 2>&1 &)
+fi""",
             )
         return (
             """\
@@ -475,6 +496,82 @@ def _sync_plugin(spec: GenerateSpec, home: Path, *, network: bool, apply: bool) 
     return f"CLONED  {spec.name} ({spec.revision[:10]})"
 
 
+def _zwc_path(target: Path) -> Path:
+    return target.with_name(f"{target.name}.zwc")
+
+
+def stale_zsh_bytecode(
+    sources: Sequence[Path], *, zsh: str | None = None, cwd: Path | None = None
+) -> tuple[list[Path], list[Path]]:
+    """Return `(stale_sources, symlink_zwcs)` via metadata and optional `zcompile -t`."""
+    stale: list[Path] = []
+    symlinks: list[Path] = []
+    candidates: list[tuple[Path, Path]] = []
+    for source in sources:
+        if not source.is_file():
+            continue
+        zwc = _zwc_path(source)
+        if zwc.is_symlink():
+            symlinks.append(zwc)
+            continue
+        try:
+            if not zwc.is_file() or zwc.stat().st_mtime_ns < source.stat().st_mtime_ns:
+                stale.append(source)
+            else:
+                candidates.append((source, zwc))
+        except OSError:
+            stale.append(source)
+    if zsh and candidates:
+        try:
+            r = run_process_group(
+                (
+                    zsh,
+                    "-fc",
+                    'for f in "$@"; do zcompile -t -- "$f" >/dev/null 2>&1 || printf "%s\\0" "$f"; done',
+                    "_",
+                    *(str(zwc) for _, zwc in candidates),
+                ),
+                cwd=cwd or Path.home(),
+                timeout_seconds=15,
+            )
+            if r.returncode != 0:
+                stale.extend(source for source, _ in candidates)
+            elif r.stdout:
+                bad = {item for item in r.stdout.split("\0") if item}
+                stale.extend(source for source, zwc in candidates if str(zwc) in bad)
+        except OSError, subprocess.TimeoutExpired:
+            stale.extend(source for source, _ in candidates)
+    return stale, symlinks
+
+
+def _compile_zsh_functions(
+    zsh: str, targets: list[Path], home: Path
+) -> tuple[str, bool]:
+    to_compile, symlinks = stale_zsh_bytecode(targets, zsh=zsh, cwd=home)
+    if symlinks:
+        return f"ERROR   zcompile: refusing symlink target {symlinks[0]}", True
+    if not to_compile:
+        return "UNCHANGED zcompile", False
+    for target in to_compile:
+        _zwc_path(target).unlink(missing_ok=True)
+    r = run_process_group(
+        (
+            zsh,
+            "-fc",
+            'for f in "$@"; do zcompile -- "$f" || exit 1; done',
+            "_",
+            *(str(p) for p in to_compile),
+        ),
+        cwd=home,
+        timeout_seconds=30,
+    )
+    if r.returncode != 0:
+        for target in to_compile:
+            _zwc_path(target).unlink(missing_ok=True)
+        return f"ERROR   zcompile: {r.stderr.strip()}", True
+    return f"UPDATED zcompile ({len(to_compile)} files)", False
+
+
 def _run_generator(spec: GenerateSpec, home: Path) -> tuple[str, bool]:
     assert spec.target is not None
     r = run_process_group(
@@ -492,8 +589,65 @@ def _run_generator(spec: GenerateSpec, home: Path) -> tuple[str, bool]:
     payload = content.encode()
     if spec.target.is_file() and spec.target.read_bytes() == payload:
         return f"UNCHANGED {spec.name}", False
+    if spec.target.suffix == ".zsh":
+        zwc = _zwc_path(spec.target)
+        if not zwc.is_symlink():
+            zwc.unlink(missing_ok=True)
     atomic_write_bytes(spec.target, payload)
     return f"UPDATED {spec.name} -> {spec.target}", True
+
+
+@contextlib.contextmanager
+def _generation_lock(gen_root: Path) -> Generator[None]:
+    gen_root.mkdir(parents=True, exist_ok=True)
+    lock_path = gen_root / ".generate.lock"
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _sync_macos_etc_zshrc_stamp(
+    gen_root: Path, *, apply: bool, etc_zshrc: Path = Path("/etc/zshrc")
+) -> tuple[str | None, bool]:
+    stamp_path = gen_root / MACOS_ETC_ZSHRC_STAMP
+    if stamp_path.is_symlink():
+        return (
+            f"ERROR   zsh.global_zshrc_stamp: refusing symlink target {stamp_path}",
+            True,
+        )
+    stamp_val = macos_etc_zshrc_stamp_value(etc_zshrc)
+    if not apply:
+        if stamp_val is not None:
+            return f"PLANNED zsh.global_zshrc_stamp -> {stamp_path}", False
+        if stamp_path.exists():
+            return (
+                f"PLANNED remove zsh.global_zshrc_stamp ({stamp_path}, {etc_zshrc} mismatch)",
+                False,
+            )
+        return None, False
+    if stamp_val is None:
+        if stamp_path.exists():
+            stamp_path.unlink(missing_ok=True)
+            return (
+                f"REMOVED zsh.global_zshrc_stamp ({stamp_path}, {etc_zshrc} changed)",
+                False,
+            )
+        return (
+            f"SKIPPED zsh.global_zshrc_stamp ({etc_zshrc} mismatch; native fallback active)",
+            False,
+        )
+    payload = stamp_val.encode()
+    if stamp_path.is_file() and stamp_path.read_bytes() == payload:
+        return "UNCHANGED zsh.global_zshrc_stamp", False
+    atomic_write_bytes(stamp_path, payload)
+    return f"UPDATED zsh.global_zshrc_stamp -> {stamp_path}", False
 
 
 def run_generate(
@@ -503,10 +657,13 @@ def run_generate(
     apply: bool = False,
     network: bool = True,
     executable_finder: ExecutableFinder = shutil.which,
+    system_name: str | None = None,
+    etc_zshrc: Path = Path("/etc/zshrc"),
 ) -> tuple[int, list[str]]:
     """Preview or regenerate generated/ functions, completions, plugins, and caches."""
     if apply:
         require_mutation_allowed(home)
+    sys_name = system_name or platform.system()
     finder = (
         shim_aware_finder(executable_finder, home=home)
         if executable_finder is shutil.which
@@ -515,6 +672,33 @@ def run_generate(
     gen_root = repo_root / "generated"
     if dir_error := _validate_managed_dirs(repo_root):
         return 1, [f"ERROR   {dir_error}"]
+    with contextlib.ExitStack() as stack:
+        if apply:
+            try:
+                stack.enter_context(_generation_lock(gen_root))
+            except OSError as error:
+                return 1, [f"ERROR   generate lock failed: {error}"]
+        return _run_generate_locked(
+            gen_root,
+            home,
+            apply=apply,
+            network=network,
+            finder=finder,
+            sys_name=sys_name,
+            etc_zshrc=etc_zshrc,
+        )
+
+
+def _run_generate_locked(
+    gen_root: Path,
+    home: Path,
+    *,
+    apply: bool,
+    network: bool,
+    finder: ExecutableFinder,
+    sys_name: str,
+    etc_zshrc: Path,
+) -> tuple[int, list[str]]:
     specs: list[GenerateSpec] = []
     stale_targets: list[tuple[str, Path, bool]] = []
 
@@ -559,11 +743,32 @@ def run_generate(
         for name, target, is_comp in stale_targets:
             try:
                 target.unlink(missing_ok=True)
+                if target.suffix == ".zsh":
+                    _zwc_path(target).unlink(missing_ok=True)
                 messages.append(f"REMOVED {name} ({target})")
                 if is_comp:
                     completions_changed = True
             except OSError as error:
                 messages.append(f"ERROR   remove {name}: {error}")
+                failed = True
+
+    zsh_func_targets = [
+        spec.target
+        for spec in specs
+        if spec.name.startswith("function.")
+        and spec.target is not None
+        and spec.target.suffix == ".zsh"
+    ]
+    if zsh_func_targets and (zsh := finder("zsh")):
+        if not apply:
+            messages.append("PLANNED zcompile: generated/functions/*.zsh")
+        else:
+            try:
+                zmsg, zfailed = _compile_zsh_functions(zsh, zsh_func_targets, home)
+                messages.append(zmsg)
+                failed = failed or zfailed
+            except (OSError, subprocess.TimeoutExpired) as error:
+                messages.append(f"ERROR   zcompile: {error}")
                 failed = True
 
     if finder("git"):
@@ -601,6 +806,18 @@ def run_generate(
         for dump in home.glob(".zcompdump*"):
             dump.unlink(missing_ok=True)
         messages.append("CLEANED ~/.zcompdump* (completions updated)")
+
+    if sys_name == "Darwin":
+        try:
+            smsg, sfailed = _sync_macos_etc_zshrc_stamp(
+                gen_root, apply=apply, etc_zshrc=etc_zshrc
+            )
+            if smsg:
+                messages.append(smsg)
+            failed = failed or sfailed
+        except OSError as error:
+            messages.append(f"ERROR   zsh.global_zshrc_stamp: {error}")
+            failed = True
 
     return (1 if failed else 0), messages
 

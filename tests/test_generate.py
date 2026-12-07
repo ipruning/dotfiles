@@ -25,18 +25,24 @@ def _spec(
 def test_guarded_activation_rewrites_atuin_zoxide_mise_and_starship() -> None:
     atuin_zsh = guarded_activation(
         _spec("function.atuin", "atuin"),
-        "__atuin_search_cmd() {\natuin history start\n}\n",
+        "__atuin_search_cmd() {\natuin history start\n}\n"
+        "(ATUIN_SHELL=zsh atuin __internal prepare-search-index >/dev/null 2>&1 &)\n",
     )
     assert "_dotfiles_atuin()" in atuin_zsh
     assert "_dotfiles_atuin history start" in atuin_zsh
+    assert "_dotfiles_atuin_prepare_search_index()" in atuin_zsh
+    assert "(( ! $+functions[_dotfiles_load_zle_plugins] ))" in atuin_zsh
 
     atuin_bash = guarded_activation(
         _spec("function.atuin-bash", "atuin"),
-        "atuin history start\nATUIN_QUERY=$READLINE_LINE atuin search --interactive\n",
+        "atuin history start\n"
+        "ATUIN_QUERY=$READLINE_LINE atuin search --interactive\n"
+        "(ATUIN_SHELL=bash atuin __internal prepare-search-index >/dev/null 2>&1 &)\n",
     )
     assert "_dotfiles_atuin()" in atuin_bash
     assert "DOTFILES_ATUIN_USE_SHIM" in atuin_bash
     assert "_dotfiles_atuin search --interactive" in atuin_bash
+    assert "if [[ -t 0 && -t 1 ]]; then" in atuin_bash
 
     zoxide_zsh = guarded_activation(
         _spec("function.zoxide", "zoxide"),
@@ -286,3 +292,109 @@ def test_run_generate_validates_parent_symlinks_empty_output_and_stale_cleanup(
         home=home,
     )
     assert only_shim_finder("demo-tool") == str(stale_shim)
+
+
+def test_run_generate_compiles_and_cleans_zsh_zwc(tmp_path: Path) -> None:
+    zsh = shutil.which("zsh")
+    if not zsh:
+        pytest.skip("zsh not installed")
+
+    repo = tmp_path / "repo"
+    home = tmp_path / "home"
+    (repo / "generated/functions").mkdir(parents=True)
+    home.mkdir()
+
+    fake_zoxide = tmp_path / "zoxide"
+    fake_zoxide.write_text("#!/bin/sh\nprintf 'j() { :; }\\n'\n")
+    fake_zoxide.chmod(0o755)
+
+    def with_zoxide(name: str) -> str | None:
+        if name == "zoxide":
+            return str(fake_zoxide)
+        if name == "zsh":
+            return zsh
+        return None
+
+    rc_prev, prev_msgs = run_generate(
+        repo, home, apply=False, network=False, executable_finder=with_zoxide
+    )
+    assert rc_prev == 0
+    assert any("PLANNED zcompile" in m for m in prev_msgs)
+
+    rc_apply, apply_msgs = run_generate(
+        repo, home, apply=True, network=False, executable_finder=with_zoxide
+    )
+    assert rc_apply == 0, apply_msgs
+    target = repo / "generated/functions/_zoxide.zsh"
+    zwc = repo / "generated/functions/_zoxide.zsh.zwc"
+    assert target.is_file()
+    assert zwc.is_file()
+    assert any("UPDATED zcompile (1 files)" in m for m in apply_msgs)
+
+    # Second run sees up-to-date .zwc without recompiling.
+    rc_again, again_msgs = run_generate(
+        repo, home, apply=True, network=False, executable_finder=with_zoxide
+    )
+    assert rc_again == 0, again_msgs
+    assert any("UNCHANGED zcompile" in m for m in again_msgs)
+
+    # Incompatible read-only bytecode (e.g. after a Zsh upgrade) is rebuilt without leaving `.zwc.old`.
+    zwc.unlink()
+    zwc.write_bytes(b"stale-abi")
+    zwc.chmod(0o444)
+    rc_abi, abi_msgs = run_generate(
+        repo, home, apply=True, network=False, executable_finder=with_zoxide
+    )
+    assert rc_abi == 0, abi_msgs
+    assert any("UPDATED zcompile (1 files)" in m for m in abi_msgs)
+    assert not (repo / "generated/functions/_zoxide.zsh.zwc.old").exists()
+    assert (
+        subprocess.run(
+            [zsh, "-fc", f'zcompile -t -- "{zwc}"'],
+            check=False,
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+
+    # Updating generated source replaces bytecode immediately.
+    fake_zoxide.write_text("#!/bin/sh\nprintf 'j() { echo v2; }\\n'\n")
+    rc_upd, upd_msgs = run_generate(
+        repo, home, apply=True, network=False, executable_finder=with_zoxide
+    )
+    assert rc_upd == 0, upd_msgs
+    assert any("UPDATED zcompile (1 files)" in m for m in upd_msgs)
+    out = subprocess.check_output(
+        [zsh, "-fc", f"source {target}; j"], text=True
+    ).strip()
+    assert out == "v2"
+
+    # Removing an absent tool cleans up its sidecar .zwc as well.
+    rc_rm, rm_msgs = run_generate(
+        repo,
+        home,
+        apply=True,
+        network=False,
+        executable_finder=lambda n: zsh if n == "zsh" else None,
+    )
+    assert rc_rm == 0, rm_msgs
+    assert not target.exists()
+    assert not zwc.exists()
+
+    # Mismatched /etc/zshrc removes any stale macOS mirror stamp on Darwin.
+    stamp = repo / "generated/macos-etc-zshrc.stamp"
+    stamp.write_text("1:2:3:4\n")
+    fake_etc = tmp_path / "etc_zshrc"
+    fake_etc.write_text("# modified macOS /etc/zshrc\n")
+    rc_st, st_msgs = run_generate(
+        repo,
+        home,
+        apply=True,
+        network=False,
+        executable_finder=lambda _n: None,
+        system_name="Darwin",
+        etc_zshrc=fake_etc,
+    )
+    assert rc_st == 0, st_msgs
+    assert not stamp.exists()
+    assert any("REMOVED zsh.global_zshrc_stamp" in m for m in st_msgs)

@@ -299,6 +299,10 @@ if [[ -o zle && -t 0 && -t 1 ]]; then
       source "$plugins_dir/fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh"
     fi
     (( $+functions[_zsh_autosuggest_start] )) && _zsh_autosuggest_start
+    if (( $+functions[_dotfiles_atuin_prepare_search_index] )); then
+      _dotfiles_atuin_prepare_search_index
+      unfunction _dotfiles_atuin_prepare_search_index
+    fi
   }
   add-zle-hook-widget zle-line-init _dotfiles_load_zle_plugins
 fi

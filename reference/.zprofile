@@ -9,3 +9,14 @@
 if [[ -n $SSH_CONNECTION && -t 0 ]] && ! security show-keychain-info ~/Library/Keychains/login.keychain-db 2>/dev/null; then
     security unlock-keychain ~/Library/Keychains/login.keychain-db
 fi
+
+# Skip macOS `/etc/zshrc` now that `/etc/zprofile` has run when `.zshrc` and
+# the verified `/etc/zshrc` stamp match; `.zshrc` restores `global_rcs`.
+if (( $+functions[_dotfiles_should_skip_global_zshrc] )); then
+    if _dotfiles_should_skip_global_zshrc; then
+        _dotfiles_skipped_global_zshrc=1
+        setopt no_global_rcs
+    fi
+    unfunction _dotfiles_should_skip_global_zshrc
+    unset _dotfiles_zshenv_src _dotfiles_zshenv_dir
+fi

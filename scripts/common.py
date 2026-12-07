@@ -1,5 +1,6 @@
 """Shared primitives: paths, host policy, canonical mise, and bounded subprocesses."""
 
+import hashlib
 import os
 import shlex
 import shutil
@@ -17,6 +18,35 @@ from typing import cast
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 type ExecutableFinder = Callable[[str], str | None]
+# SHA-256 of macOS `/etc/zshrc` mirrored in pure Zsh inside `reference/.zshrc`.
+MACOS_ETC_ZSHRC_SHA256 = (
+    "4d1ab5704f9d167a042fecac0d056c8a79a8ebd71e032d3489536c8db9ffe3e0"
+)
+MACOS_ETC_ZSHRC_STAMP = "macos-etc-zshrc.stamp"
+
+
+def format_stat_stamp(st: os.stat_result) -> str:
+    """Format `dev:ino:size:mtime:ctime\\n` for `/etc/zshrc` fast-path verification."""
+    return (
+        f"{st.st_dev}:{st.st_ino}:{st.st_size}:{int(st.st_mtime)}:{int(st.st_ctime)}\n"
+    )
+
+
+def macos_etc_zshrc_stamp_value(
+    path: Path = Path("/etc/zshrc"),
+    *,
+    expected_sha256: str = MACOS_ETC_ZSHRC_SHA256,
+) -> str | None:
+    """Return `format_stat_stamp` when `path` matches `expected_sha256`, else None."""
+    try:
+        with path.open("rb") as fh:
+            st = os.fstat(fh.fileno())
+            digest = hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return None
+    if digest != expected_sha256:
+        return None
+    return format_stat_stamp(st)
 
 
 class HostPolicyError(ValueError):
