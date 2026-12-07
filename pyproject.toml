@@ -44,6 +44,8 @@ extend-include = [
     "services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog-test",
     "services/macos-maxfiles/macos-maxfiles",
     "services/macos-maxfiles/macos-maxfiles-test",
+    "services/macos-net-tuning/macos-net-tuning",
+    "services/macos-net-tuning/macos-net-tuning-test",
 ]
 preview = true
 target-version = "py315"

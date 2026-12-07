@@ -125,7 +125,7 @@ Tool owners:
 
 ## Host health and doctor
 
-- `check` reports required executables (`git`, `mise`, `uv`, `python`), canonical mise and shim targets, private Git identity and permissions, dangling repo links, Skillshare YAML, macOS services (`macos-maxfiles`, `macos-session-health`, `cursoruiviewservice-watchdog`), and (on managed hosts) optional tools and `generated/functions`.
+- `check` reports required executables (`git`, `mise`, `uv`, `python`), canonical mise and shim targets, private Git identity and permissions, dangling repo links, Skillshare YAML, macOS services (`macos-maxfiles`, `macos-net-tuning`, `macos-session-health`, `cursoruiviewservice-watchdog`), and (on managed hosts) optional tools and `generated/functions`.
 - `doctor` adds `lint`, `diff`, `rex` config diagnostics when `rex` is installed, and external read-only probes (`mise doctor`, `brew doctor`, `gh auth status`); it skips `skillshare doctor`, which can write.
 - `audit` runs on-demand online vulnerability checks (`mise audit --json`, `uv audit --locked`) as non-blocking warnings.
 - `clean` previews `mise prune`, `brew autoremove`, and `brew cleanup`, and runs them only with `--apply`.
@@ -160,6 +160,7 @@ Each service executable owns its interface, installation, removal, tests, and ge
 
 - [`macos-session-health`](services/macos-session-health/README.md): alerts on persistent session symptoms and keeps incident evidence;
 - [`macos-maxfiles`](services/macos-maxfiles/README.md): machine-wide file limit lifecycle and rollback;
+- [`macos-net-tuning`](services/macos-net-tuning/README.md): machine-wide TCP/socket buffer sysctl lifecycle and rollback;
 - [`cursoruiviewservice-watchdog`](services/cursoruiviewservice-watchdog/README.md): bounded recovery from Apple's text-cursor service memory growth.
 
 ## Skillshare
