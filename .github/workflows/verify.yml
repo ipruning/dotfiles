@@ -53,30 +53,23 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          ZERO="0000000000000000000000000000000000000000"
           # Clean baseline commit after legacy .secrets.baseline history; never degrade to -1.
           FLOOR_SHA="347d2781a5ade5c7bebbd4300672e0fe81b80124"
           if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ] && [ -n "$PR_HEAD_SHA" ]; then
-            LOG_OPTS="${PR_BASE_SHA}..${PR_HEAD_SHA} --diff-merges=first-parent"
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "$ZERO" ]; then
-            if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-              git fetch --no-tags origin "$BEFORE_SHA" || true
-            fi
-            if git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-              LOG_OPTS="${BEFORE_SHA}..${HEAD_SHA} --diff-merges=first-parent"
-            elif git merge-base --is-ancestor "$FLOOR_SHA" "$HEAD_SHA" 2>/dev/null; then
-              LOG_OPTS="${FLOOR_SHA}..${HEAD_SHA} --diff-merges=first-parent"
-            else
-              echo "ERROR: cannot establish a trusted base commit for push secret scan" >&2
-              exit 1
-            fi
-          elif git merge-base --is-ancestor "$FLOOR_SHA" "$HEAD_SHA" 2>/dev/null; then
-            LOG_OPTS="${FLOOR_SHA}..${HEAD_SHA} --diff-merges=first-parent"
+            FROM_REF="$PR_BASE_SHA"
+            TO_REF="$PR_HEAD_SHA"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            FROM_REF="$BEFORE_SHA"
+            TO_REF="$HEAD_SHA"
           else
-            echo "ERROR: cannot establish a trusted base commit for secret scan" >&2
-            exit 1
+            FROM_REF=""
+            TO_REF="$HEAD_SHA"
           fi
-          "$(mise which gitleaks)" git --no-banner --redact --verbose --log-opts="$LOG_OPTS"
+          mise exec -- python -B -m scripts.lint secrets-push \
+            --from-ref "$FROM_REF" \
+            --to-ref "$TO_REF" \
+            --floor-sha "$FLOOR_SHA" \
+            --fetch-missing-from
       - name: Check verification did not change repository files
         run: |
           git diff --exit-code

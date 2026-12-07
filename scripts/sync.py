@@ -19,6 +19,7 @@ from .common import (
     HostPolicyError,
     require_mutation_allowed,
     validate_confined_parent,
+    xdg_config_home,
 )
 
 
@@ -99,12 +100,7 @@ def load_manifest(repo_root: Path) -> dict[str, AppMapping]:
 
 
 def _xdg_root(home: Path) -> Path:
-    raw = (
-        os.environ.get("XDG_CONFIG_HOME", "").strip()
-        if home.resolve() == Path.home().resolve()
-        else ""
-    )
-    xdg = Path(raw).expanduser() if raw else home / ".config"
+    xdg = xdg_config_home(home)
     if not xdg.is_relative_to(home) or ".." in xdg.parts:
         raise ManifestError(f"XDG_CONFIG_HOME must be within {home}: {xdg}")
     return xdg

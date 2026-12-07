@@ -265,7 +265,9 @@ def _local_head(repo_root: Path) -> str:
     return r.stdout.strip() if r.returncode == 0 else "unknown"
 
 
-def _rollout_one(host: RemoteHost, local_head: str, *, apply: bool) -> tuple[bool, str]:
+def _rollout_one(
+    host: RemoteHost, local_head: str, *, apply: bool
+) -> tuple[bool, list[str]]:
     path_export = (
         'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:'
         '/opt/homebrew/bin:/usr/local/bin:$PATH"'
@@ -291,12 +293,18 @@ def _rollout_one(host: RemoteHost, local_head: str, *, apply: bool) -> tuple[boo
             "mise exec -- uv sync --locked >/dev/null; "
             f"{gen_step}"
             "mise exec -- prek install --hook-type pre-commit --hook-type pre-push >/dev/null; "
-            "mise run -q check >/dev/null; "
-            "mise run -q verify >/dev/null; "
+            "check_out=$(mise run -q check); "
+            'warn_lines=$(printf "%s\\n" "$check_out" | grep -E "^WARN[[:space:]]" || true); '
+            'if [ -n "$warn_lines" ]; then '
+            'warn_count=$(printf "%s\\n" "$warn_lines" | wc -l | tr -d " "); '
+            'printf "%s\\n" "$warn_lines"; '
+            "else warn_count=0; fi; "
+            "verify_out=$(mise run -q verify 2>&1) || { "
+            'printf "%s\\n" "$verify_out" | tail -n 10 >&2; exit 1; }; '
             "head=$(git --no-optional-locks rev-parse --short=8 HEAD); "
             "diff_out=$(mise run -q diff); "
             'diff_lines=$(printf "%s\\n" "$diff_out" | grep -cvE "^(\\[diff\\]|No drift\\.|$)" || true); '
-            'printf "%s drift=%s verified\\n" "$head" "$diff_lines"'
+            'printf "%s drift=%s warn=%s verified\\n" "$head" "$diff_lines" "$warn_count"'
         )
     try:
         r = subprocess.run(
@@ -317,16 +325,28 @@ def _rollout_one(host: RemoteHost, local_head: str, *, apply: bool) -> tuple[boo
             timeout=180 if apply else 30,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        return False, f"ERROR   {host.alias}: {error}"
+        return False, [f"ERROR   {host.alias}: {error}"]
     if r.returncode != 0:
-        detail = (r.stderr or r.stdout).strip().splitlines()
-        msg = detail[-1] if detail else f"ssh exited {r.returncode}"
-        return False, f"ERROR   {host.alias}: {msg}"
-    summary = (r.stdout.strip().splitlines() or [""])[-1]
+        # Prefer stderr (`verify` redirects 2>&1 there; `check` WARN lines stay on stdout).
+        err_lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
+        out_lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+        source = err_lines or out_lines
+        if not source:
+            return False, [f"ERROR   {host.alias}: ssh exited {r.returncode}"]
+        tail = source[-5:]
+        return False, [
+            f"ERROR   {host.alias}: {tail[-1]}",
+            *(f"        {host.alias}: {ln}" for ln in tail[:-1]),
+        ]
+    out_lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+    summary = out_lines[-1] if out_lines else ""
+    warnings = [ln for ln in out_lines[:-1] if ln.startswith("WARN")]
     remote_head = summary.split(maxsplit=1)[0] if summary else ""
     status = "OK" if remote_head == local_head else "BEHIND"
     mode = "audit-only" if host.audit_only else "managed"
-    return True, f"{status:7s} {host.alias} ({mode}): {summary} (local={local_head})"
+    lines = [f"{status:7s} {host.alias} ({mode}): {summary} (local={local_head})"]
+    lines.extend(f"        {host.alias}: {w}" for w in warnings)
+    return True, lines
 
 
 def rollout_hosts(
@@ -348,7 +368,7 @@ def rollout_hosts(
             pool.map(lambda h: _rollout_one(h, local_head, apply=apply), selected)
         )
     ok = all(passed for passed, _ in results)
-    return (0 if ok else 1), [line for _, line in results]
+    return (0 if ok else 1), [line for _, batch in results for line in batch]
 
 
 def main(argv: list[str] | None = None) -> int:
