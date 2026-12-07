@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.common import REPO_ROOT
+from scripts.common import MACOS_ETC_ZSHRC_STAMP, REPO_ROOT
 from scripts.generate import GenerateSpec, guarded_activation
 
 
@@ -177,6 +177,12 @@ def test_zsh_atuin_prepare_search_index_deferred_to_tty(tmp_path: Path) -> None:
 def test_macos_pure_zsh_global_zshrc_mirror(tmp_path: Path) -> None:
     fake_root = tmp_path / "dotfiles"
     shutil.copytree(REPO_ROOT / "shell", fake_root / "shell")
+    (fake_root / "generated").mkdir()
+    etc_st = Path("/etc/zshrc").stat()
+    stamp = fake_root / "generated" / MACOS_ETC_ZSHRC_STAMP
+    stamp.write_text(
+        f"{etc_st.st_dev}:{etc_st.st_ino}:{etc_st.st_size}:{int(etc_st.st_mtime)}\n"
+    )
     home = tmp_path / "home"
     home.mkdir()
     for name in (".zshenv", ".zprofile", ".zshrc"):
@@ -192,13 +198,14 @@ def test_macos_pure_zsh_global_zshrc_mirror(tmp_path: Path) -> None:
     probe = (
         'print -r -- "GRCS=$([[ -o global_rcs ]] && echo 1 || echo 0) '
         "MARK=$+_dotfiles_skipped_global_zshrc "
+        "FN=$+functions[_dotfiles_maybe_skip_global_zshrc] "
         "COMB=$([[ -o combining_chars ]] && echo 1 || echo 0) "
         "HIST=${HISTFILE}:${HISTSIZE}:${SAVEHIST} "
         "LOG=${+dis_builtins[log]} "
         'KEYDEL=${+key[Delete]}"'
     )
 
-    # Non-login interactive UTF-8 shell mirrors /etc/zshrc and restores global_rcs.
+    # Non-login interactive UTF-8 shell mirrors /etc/zshrc, restores global_rcs, and cleans helper.
     r_utf8 = subprocess.run(
         ["/bin/zsh", "-i", "-c", probe],
         env={**base_env, "LANG": "en_US.UTF-8"},
@@ -207,19 +214,41 @@ def test_macos_pure_zsh_global_zshrc_mirror(tmp_path: Path) -> None:
         text=True,
     )
     assert (
-        f"GRCS=1 MARK=0 COMB=1 HIST={home}/.zsh_history:2000:1000 LOG=1 KEYDEL=1"
+        f"GRCS=1 MARK=0 FN=0 COMB=1 HIST={home}/.zsh_history:2000:1000 LOG=1 KEYDEL=1"
         in r_utf8.stdout
     ), r_utf8.stdout
 
-    # Non-UTF-8 locale leaves COMBINING_CHARS off (matching `/usr/bin/locale LC_CTYPE`).
-    r_c = subprocess.run(
-        ["/bin/zsh", "-i", "-c", probe],
-        env={**base_env, "LANG": "C"},
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert "GRCS=1 MARK=0 COMB=0" in r_c.stdout, r_c.stdout
+    # Locale edge cases must match `/usr/bin/locale LC_CTYPE` exactly.
+    for extra_env in (
+        {"LANG": "C"},
+        {"LANG": "UTF-8"},
+        {"LC_ALL": "UTF-8"},
+        {"LC_CTYPE": "UTF-8"},
+        {"LANG": "en_US.UTF-8", "LC_CTYPE": "UTF-8"},
+        {"LANG": "bogus.UTF-8", "LC_CTYPE": "en_US.UTF-8"},
+        {"LANG": "en_US.UTF-8", "LC_TIME": "bogus"},
+    ):
+        expected_comb = (
+            "1"
+            if subprocess.check_output(
+                ["/usr/bin/locale", "LC_CTYPE"],
+                env={"PATH": "/usr/bin:/bin", **extra_env},
+                text=True,
+            ).strip()
+            == "UTF-8"
+            else "0"
+        )
+        r_loc = subprocess.run(
+            ["/bin/zsh", "-i", "-c", probe],
+            env={**base_env, **extra_env},
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert f"GRCS=1 MARK=0 FN=0 COMB={expected_comb}" in r_loc.stdout, (
+            extra_env,
+            r_loc.stdout,
+        )
 
     # Login interactive shell still runs /etc/zprofile (`path_helper` adds /usr/sbin) and restores global_rcs.
     r_login = subprocess.run(
@@ -229,7 +258,7 @@ def test_macos_pure_zsh_global_zshrc_mirror(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
     )
-    assert "GRCS=1 MARK=0 COMB=1" in r_login.stdout, r_login.stdout
+    assert "GRCS=1 MARK=0 FN=0 COMB=1" in r_login.stdout, r_login.stdout
     assert "/usr/sbin" in r_login.stdout, r_login.stdout
 
     # Explicit --no-globalrcs must remain off.
@@ -240,7 +269,47 @@ def test_macos_pure_zsh_global_zshrc_mirror(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
     )
-    assert "GRCS=0 MARK=0" in r_nog.stdout, r_nog.stdout
+    assert "GRCS=0 MARK=0 FN=0" in r_nog.stdout, r_nog.stdout
+
+    # Stale stamp (e.g. after macOS updates /etc/zshrc) keeps global_rcs enabled for native /etc/zshrc.
+    stamp.write_text("0:0:0:0\n")
+    custom_home = tmp_path / "stale_home"
+    custom_home.mkdir()
+    (custom_home / ".zshenv").symlink_to(REPO_ROOT / "reference/.zshenv")
+    (custom_home / ".zprofile").symlink_to(REPO_ROOT / "reference/.zprofile")
+    (custom_home / ".zshrc").write_text(
+        "if (( ${+_dotfiles_skipped_global_zshrc} )); then print SKIPPED; else print NATIVE; fi\n"
+        'print -r -- "GRCS=$([[ -o global_rcs ]] && echo 1 || echo 0)"\n'
+    )
+    r_stale = subprocess.run(
+        ["/bin/zsh", "-l", "-i", "-c", "exit"],
+        env={**base_env, "HOME": str(custom_home), "ZDOTDIR": str(custom_home)},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "NATIVE" in r_stale.stdout and "GRCS=1" in r_stale.stdout, r_stale.stdout
+
+    # Custom/copied `.zshrc` without the restore block must never disable global_rcs even with valid stamp.
+    stamp.write_text(
+        f"{etc_st.st_dev}:{etc_st.st_ino}:{etc_st.st_size}:{int(etc_st.st_mtime)}\n"
+    )
+    unlinked_home = tmp_path / "unlinked_home"
+    unlinked_home.mkdir()
+    shutil.copy2(REPO_ROOT / "reference/.zshenv", unlinked_home / ".zshenv")
+    shutil.copy2(REPO_ROOT / "reference/.zprofile", unlinked_home / ".zprofile")
+    (unlinked_home / ".zshrc").write_text(
+        'print -r -- "GRCS=$([[ -o global_rcs ]] && echo 1 || echo 0) MARK=$+_dotfiles_skipped_global_zshrc"\n'
+    )
+    for flags in (["-i", "-c", "exit"], ["-l", "-i", "-c", "exit"]):
+        r_custom = subprocess.run(
+            ["/bin/zsh", *flags],
+            env={**base_env, "HOME": str(unlinked_home), "ZDOTDIR": str(unlinked_home)},
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert "GRCS=1 MARK=0" in r_custom.stdout, (flags, r_custom.stdout)
 
 
 def test_zsh_atuin_uuidv7_and_prompt_env_cache(tmp_path: Path) -> None:

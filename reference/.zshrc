@@ -5,13 +5,42 @@ if [[ -n $ZSH_TRACE_STARTUP ]]; then
   PS4='+$EPOCHREALTIME> '
 fi
 
+(( $+functions[_dotfiles_maybe_skip_global_zshrc] )) && unfunction _dotfiles_maybe_skip_global_zshrc
+unset _dotfiles_zshenv_src _dotfiles_zshenv_dir
+
 # Pure-Zsh mirror of macOS `/etc/zshrc` when `.zshenv` or `.zprofile` skipped
 # it to avoid the per-start `$(locale LC_CTYPE)` subprocess fork. Drift against
-# `/etc/zshrc` is flagged by `MACOS_ETC_ZSHRC_SHA256` in `scripts/check.py`.
+# `/etc/zshrc` invalidates `generated/macos-etc-zshrc.stamp` (falling back to
+# native `/etc/zshrc`) and is flagged via `MACOS_ETC_ZSHRC_SHA256` in `scripts/common.py`.
 if (( ${+_dotfiles_skipped_global_zshrc} )); then
   unset _dotfiles_skipped_global_zshrc
   setopt global_rcs
-  if [[ ! -x /usr/bin/locale || ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} == (UTF-8|*.UTF-8) ]]; then
+  # Fast-path only locale setups known to match macOS `/usr/bin/locale LC_CTYPE`;
+  # fall back to `/usr/bin/locale` for everything else (e.g. `LANG=UTF-8`,
+  # invalid `LANG`/`LC_*` overrides that cause `setlocale(LC_ALL, "")` to fail).
+  if [[ ! -x /usr/bin/locale ]]; then
+    setopt COMBINING_CHARS
+  elif [[ -n ${LC_ALL:-} ]]; then
+    if [[ $LC_ALL == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 && -f /usr/share/locale/$LC_ALL/LC_CTYPE ]]; then
+      setopt COMBINING_CHARS
+    elif [[ $LC_ALL != (C|POSIX) && $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; then
+      setopt COMBINING_CHARS
+    fi
+  elif [[ -z ${LC_COLLATE:-}${LC_MONETARY:-}${LC_NUMERIC:-}${LC_TIME:-}${LC_MESSAGES:-} ]]; then
+    if [[ -z ${LC_CTYPE:-} ]]; then
+      if [[ ${LANG:-} == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 && -f /usr/share/locale/$LANG/LC_CTYPE ]]; then
+        setopt COMBINING_CHARS
+      elif [[ -n ${LANG:-} && $LANG != (C|POSIX) && $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; then
+        setopt COMBINING_CHARS
+      fi
+    elif [[ ( $LC_CTYPE == UTF-8 || $LC_CTYPE == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 ) \
+         && -f /usr/share/locale/$LC_CTYPE/LC_CTYPE \
+         && ( -z ${LANG:-} || $LANG == (C|POSIX) || ( $LANG == (C|en_US|en_GB|zh_CN|zh_TW|ja_JP).UTF-8 && -f /usr/share/locale/$LANG/LC_CTYPE ) ) ]]; then
+      setopt COMBINING_CHARS
+    elif [[ $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; then
+      setopt COMBINING_CHARS
+    fi
+  elif [[ $(/usr/bin/locale LC_CTYPE) == UTF-8 ]]; then
     setopt COMBINING_CHARS
   fi
   disable log

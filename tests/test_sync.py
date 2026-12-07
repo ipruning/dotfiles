@@ -410,9 +410,22 @@ def test_check_macos_global_zshrc_and_generated_zwc(tmp_path: Path) -> None:
     assert MACOS_ETC_ZSHRC_SHA256[:12] in drifted[0][1]
     assert "SECRET_CONTENT_DO_NOT_ECHO" not in drifted[0][1]
 
-    # Matching hash returns no warnings.
+    # Matching hash returns no warnings; missing/stale stamp emits a warning.
     sample_digest = hashlib.sha256(altered.read_bytes()).hexdigest()
     assert check_macos_global_zshrc(altered, expected_sha256=sample_digest) == []
+    stamp = tmp_path / "macos-etc-zshrc.stamp"
+    missing_stamp = check_macos_global_zshrc(
+        altered, expected_sha256=sample_digest, stamp_path=stamp
+    )
+    assert len(missing_stamp) == 1 and "stamp" in missing_stamp[0][1]
+    st = altered.stat()
+    stamp.write_text(f"{st.st_dev}:{st.st_ino}:{st.st_size}:{int(st.st_mtime)}\n")
+    assert (
+        check_macos_global_zshrc(
+            altered, expected_sha256=sample_digest, stamp_path=stamp
+        )
+        == []
+    )
 
     # Stale or missing .zwc sidecar warns when zsh is present.
     repo = _make_mini_repo(tmp_path / "zwc_repo")

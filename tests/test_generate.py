@@ -361,3 +361,21 @@ def test_run_generate_compiles_and_cleans_zsh_zwc(tmp_path: Path) -> None:
     assert rc_rm == 0, rm_msgs
     assert not target.exists()
     assert not zwc.exists()
+
+    # Mismatched /etc/zshrc removes any stale macOS mirror stamp on Darwin.
+    stamp = repo / "generated/macos-etc-zshrc.stamp"
+    stamp.write_text("1:2:3:4\n")
+    fake_etc = tmp_path / "etc_zshrc"
+    fake_etc.write_text("# modified macOS /etc/zshrc\n")
+    rc_st, st_msgs = run_generate(
+        repo,
+        home,
+        apply=True,
+        network=False,
+        executable_finder=lambda _n: None,
+        system_name="Darwin",
+        etc_zshrc=fake_etc,
+    )
+    assert rc_st == 0, st_msgs
+    assert not stamp.exists()
+    assert any("REMOVED zsh.global_zshrc_stamp" in m for m in st_msgs)

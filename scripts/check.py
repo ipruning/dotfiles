@@ -16,6 +16,8 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from .common import (
+    MACOS_ETC_ZSHRC_SHA256,
+    MACOS_ETC_ZSHRC_STAMP,
     REPO_ROOT,
     ExecutableFinder,
     HostPolicyError,
@@ -53,18 +55,15 @@ HOME_LINK_SKIP_DIRS = frozenset({
     ".cursor",
 })
 MACOS_ONLY_PREFIXES = ("/Applications/", "/opt/homebrew")
-# SHA-256 of macOS `/etc/zshrc` mirrored in pure Zsh inside `reference/.zshrc`.
-MACOS_ETC_ZSHRC_SHA256 = (
-    "4d1ab5704f9d167a042fecac0d056c8a79a8ebd71e032d3489536c8db9ffe3e0"
-)
 
 
 def check_macos_global_zshrc(
     path: Path = Path("/etc/zshrc"),
     *,
     expected_sha256: str = MACOS_ETC_ZSHRC_SHA256,
+    stamp_path: Path | None = None,
 ) -> list[tuple[str, str]]:
-    """Warn if macOS `/etc/zshrc` diverges from the pure-Zsh mirror in reference/.zshrc."""
+    """Warn if macOS `/etc/zshrc` diverges from reference/.zshrc or its stamp is stale."""
     if not path.exists():
         return [
             (
@@ -73,16 +72,35 @@ def check_macos_global_zshrc(
             )
         ]
     try:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        with path.open("rb") as fh:
+            st = os.fstat(fh.fileno())
+            digest = hashlib.sha256(fh.read()).hexdigest()
     except OSError as error:
         return [("WARN", f"zsh.global_zshrc: unreadable {path} ({error})")]
     if digest != expected_sha256:
         msg = (
             f"zsh.global_zshrc: {path} changed "
             f"(sha256={digest[:12]}, mirrored={expected_sha256[:12]}); "
-            "review mirror in reference/.zshrc and update MACOS_ETC_ZSHRC_SHA256"
+            "native /etc/zshrc fallback is active; review mirror in reference/.zshrc "
+            "and update MACOS_ETC_ZSHRC_SHA256"
         )
         return [("WARN", msg)]
+    if stamp_path is not None:
+        expected_stamp = f"{st.st_dev}:{st.st_ino}:{st.st_size}:{int(st.st_mtime)}\n"
+        try:
+            current = (
+                None
+                if stamp_path.is_symlink() or not stamp_path.is_file()
+                else stamp_path.read_text()
+            )
+        except OSError:
+            current = None
+        if current != expected_stamp:
+            msg = (
+                f"zsh.global_zshrc: missing or stale stamp {stamp_path} "
+                "(run mise run generate -- --offline --apply)"
+            )
+            return [("WARN", msg)]
     return []
 
 
@@ -703,9 +721,14 @@ def run_check(
         lambda: _check_skillshare(home),
     ]
     if sys_name == "Darwin":
+        stamp_path = (
+            None
+            if policy.audit_only
+            else repo_root / "generated" / MACOS_ETC_ZSHRC_STAMP
+        )
         tasks.extend((
             lambda: _check_macos_services(repo_root, executable_finder),
-            check_macos_global_zshrc,
+            lambda sp=stamp_path: check_macos_global_zshrc(stamp_path=sp),
         ))
     if not policy.audit_only:
         tasks.append(lambda: _check_optional_tools(sys_name, executable_finder))

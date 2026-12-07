@@ -2,23 +2,29 @@
 
 import argparse
 import concurrent.futures
+import contextlib
+import fcntl
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 
 from .common import (
+    MACOS_ETC_ZSHRC_STAMP,
     REPO_ROOT,
     ExecutableFinder,
     HostPolicyError,
     atomic_write_bytes,
     canonical_mise_executable,
+    macos_etc_zshrc_stamp_value,
     require_mutation_allowed,
     run_process_group,
 )
@@ -551,6 +557,59 @@ def _run_generator(spec: GenerateSpec, home: Path) -> tuple[str, bool]:
     return f"UPDATED {spec.name} -> {spec.target}", True
 
 
+@contextlib.contextmanager
+def _generation_lock(gen_root: Path) -> Generator[None]:
+    gen_root.mkdir(parents=True, exist_ok=True)
+    lock_path = gen_root / ".generate.lock"
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _sync_macos_etc_zshrc_stamp(
+    gen_root: Path, *, apply: bool, etc_zshrc: Path = Path("/etc/zshrc")
+) -> tuple[str | None, bool]:
+    stamp_path = gen_root / MACOS_ETC_ZSHRC_STAMP
+    if stamp_path.is_symlink():
+        return (
+            f"ERROR   zsh.global_zshrc_stamp: refusing symlink target {stamp_path}",
+            True,
+        )
+    stamp_val = macos_etc_zshrc_stamp_value(etc_zshrc)
+    if not apply:
+        if stamp_val is not None:
+            return f"PLANNED zsh.global_zshrc_stamp -> {stamp_path}", False
+        if stamp_path.exists():
+            return (
+                f"PLANNED remove zsh.global_zshrc_stamp ({stamp_path}, {etc_zshrc} mismatch)",
+                False,
+            )
+        return None, False
+    if stamp_val is None:
+        if stamp_path.exists():
+            stamp_path.unlink(missing_ok=True)
+            return (
+                f"REMOVED zsh.global_zshrc_stamp ({stamp_path}, {etc_zshrc} changed)",
+                False,
+            )
+        return (
+            f"SKIPPED zsh.global_zshrc_stamp ({etc_zshrc} mismatch; native fallback active)",
+            False,
+        )
+    payload = stamp_val.encode()
+    if stamp_path.is_file() and stamp_path.read_bytes() == payload:
+        return "UNCHANGED zsh.global_zshrc_stamp", False
+    atomic_write_bytes(stamp_path, payload)
+    return f"UPDATED zsh.global_zshrc_stamp -> {stamp_path}", False
+
+
 def run_generate(
     repo_root: Path,
     home: Path,
@@ -558,10 +617,13 @@ def run_generate(
     apply: bool = False,
     network: bool = True,
     executable_finder: ExecutableFinder = shutil.which,
+    system_name: str | None = None,
+    etc_zshrc: Path = Path("/etc/zshrc"),
 ) -> tuple[int, list[str]]:
     """Preview or regenerate generated/ functions, completions, plugins, and caches."""
     if apply:
         require_mutation_allowed(home)
+    sys_name = system_name or platform.system()
     finder = (
         shim_aware_finder(executable_finder, home=home)
         if executable_finder is shutil.which
@@ -570,6 +632,33 @@ def run_generate(
     gen_root = repo_root / "generated"
     if dir_error := _validate_managed_dirs(repo_root):
         return 1, [f"ERROR   {dir_error}"]
+    with contextlib.ExitStack() as stack:
+        if apply:
+            try:
+                stack.enter_context(_generation_lock(gen_root))
+            except OSError as error:
+                return 1, [f"ERROR   generate lock failed: {error}"]
+        return _run_generate_locked(
+            gen_root,
+            home,
+            apply=apply,
+            network=network,
+            finder=finder,
+            sys_name=sys_name,
+            etc_zshrc=etc_zshrc,
+        )
+
+
+def _run_generate_locked(
+    gen_root: Path,
+    home: Path,
+    *,
+    apply: bool,
+    network: bool,
+    finder: ExecutableFinder,
+    sys_name: str,
+    etc_zshrc: Path,
+) -> tuple[int, list[str]]:
     specs: list[GenerateSpec] = []
     stale_targets: list[tuple[str, Path, bool]] = []
 
@@ -677,6 +766,18 @@ def run_generate(
         for dump in home.glob(".zcompdump*"):
             dump.unlink(missing_ok=True)
         messages.append("CLEANED ~/.zcompdump* (completions updated)")
+
+    if sys_name == "Darwin":
+        try:
+            smsg, sfailed = _sync_macos_etc_zshrc_stamp(
+                gen_root, apply=apply, etc_zshrc=etc_zshrc
+            )
+            if smsg:
+                messages.append(smsg)
+            failed = failed or sfailed
+        except OSError as error:
+            messages.append(f"ERROR   zsh.global_zshrc_stamp: {error}")
+            failed = True
 
     return (1 if failed else 0), messages
 
