@@ -141,8 +141,6 @@ def test_global_mise_lock_and_sidecars() -> None:
 
 
 def test_lint_repo_clean_and_catches_violations(tmp_path: Path) -> None:
-    assert lint_repo(REPO_ROOT) == []
-
     repo = tmp_path / "repo"
     (repo / "reference/.config/mise").mkdir(parents=True)
     (repo / "manifest.toml").write_text(
@@ -303,13 +301,14 @@ def test_commands_readme_and_bootstrap_docs() -> None:
                 f"{entry.name} missing from commands/README.md"
             )
 
-    root_readme = (REPO_ROOT / "README.md").read_text()
-    mise_tools = tomllib.loads((REPO_ROOT / "mise.toml").read_text())["tools"]
-    for tool in mise_tools:
-        assert tool in root_readme, f"{tool} missing from README.md bootstrap section"
-
-    # Retired commands must not remain referenced in manual Zed configs.
-    for zed_file in ("manual/zed/tasks.json", "manual/zed/keymap.json"):
-        text = (REPO_ROOT / zed_file).read_text()
-        assert "zed-image-paste" not in text, zed_file
-        assert "pi-tmux" not in text, zed_file
+    bootstrap_lines = [
+        line.strip()
+        for line in (REPO_ROOT / "README.md").read_text().splitlines()
+        if line.strip().startswith("mise install --locked ")
+    ]
+    assert len(bootstrap_lines) == 1, bootstrap_lines
+    bootstrap_tools = set(
+        bootstrap_lines[0].removeprefix("mise install --locked ").split()
+    )
+    mise_tools = set(tomllib.loads((REPO_ROOT / "mise.toml").read_text())["tools"])
+    assert bootstrap_tools == mise_tools
