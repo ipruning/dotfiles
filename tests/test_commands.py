@@ -309,7 +309,11 @@ def test_pep723_scripts_match_uv_lock_and_python_targets() -> None:
     for ref_py in sorted((REPO_ROOT / "reference").rglob("*.py")):
         ast.parse(ref_py.read_text(), filename=str(ref_py), feature_version=(3, 9))
 
-    for svc_dir in ("cursoruiviewservice-watchdog", "macos-maxfiles"):
+    for svc_dir in (
+        "cursoruiviewservice-watchdog",
+        "macos-maxfiles",
+        "macos-net-tuning",
+    ):
         for svc_file in sorted((REPO_ROOT / "services" / svc_dir).iterdir()):
             if svc_file.is_file() and svc_file.suffix != ".md":
                 ast.parse(

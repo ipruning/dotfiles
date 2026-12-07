@@ -43,6 +43,7 @@ SERVICE_TEST_SUITES = (
     "services/macos-session-health/macos-session-health-notification-test.py",
     "services/macos-session-health/macos-session-health-test",
     "services/macos-maxfiles/macos-maxfiles-test",
+    "services/macos-net-tuning/macos-net-tuning-test",
     "services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog-test",
 )
 

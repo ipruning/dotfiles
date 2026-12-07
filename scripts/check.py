@@ -287,6 +287,15 @@ def _check_macos_services(executable_finder: ExecutableFinder) -> list[Issue]:
                 f"maxfiles: limit drift ({rec.get('soft_limit')}/{rec.get('hard_limit')})",
             ))
 
+    if net_tuning := executable_finder("macos-net-tuning"):
+        rec, err = _query_service_json("net_tuning", (net_tuning, "status", "--json"))
+        if err:
+            issues.append(err)
+        elif not isinstance(rec, dict) or not rec.get("loaded"):
+            issues.append(("WARN", "net_tuning: LaunchDaemon not loaded"))
+        elif not rec.get("values_satisfied"):
+            issues.append(("WARN", f"net_tuning: sysctl drift ({rec.get('values')})"))
+
     if health := executable_finder("macos-session-health"):
         recs, err = _query_service_json(
             "session_health", (health, "status", "--format", "json")

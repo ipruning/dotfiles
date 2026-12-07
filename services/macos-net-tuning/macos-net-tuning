@@ -1,0 +1,447 @@
+#!/bin/sh
+""":"
+python_bin="$HOME/.local/share/mise/installs/python/latest/bin/python3"
+if [ ! -x "$python_bin" ]; then
+  python_bin="$(command -v python3)"
+fi
+if ! "$python_bin" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+  echo 'macos-net-tuning: Python 3.11 or newer is required' >&2
+  exit 1
+fi
+exec "$python_bin" "$0" "$@"
+":"""
+
+from __future__ import annotations
+
+import grp
+import json
+import os
+import plistlib
+import pwd
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+VERSION = "1.0.0"
+LABEL = "com.ipruning.sysctl.net"
+TARGETS: dict[str, int] = {
+    "kern.ipc.maxsockbuf": 33554432,
+    "net.inet.tcp.autorcvbufmax": 16777216,
+    "net.inet.tcp.autosndbufmax": 16777216,
+}
+USAGE = """\
+Manage machine-wide macOS TCP/socket buffer sysctl tuning via launchd.
+
+Usage: macos-net-tuning COMMAND
+
+Commands:
+  install [--apply]    Preview, or install and load the LaunchDaemon
+  status [--json]      Show installation and effective sysctl values
+  uninstall [--apply]  Preview, or remove the LaunchDaemon; current values last until reboot
+  version              Show the CLI version
+"""
+
+TEST_ROOT = os.environ.get("MACOS_NET_TUNING_TEST_ROOT", "")
+SELF_PATH = Path(sys.argv[0]).absolute().parent.resolve() / Path(sys.argv[0]).name
+INSTALL_BIN = Path(f"{TEST_ROOT}/usr/local/bin/macos-net-tuning")
+PLIST_FILE = Path(f"{TEST_ROOT}/Library/LaunchDaemons/{LABEL}.plist")
+
+
+def _tool(name: str, default: str) -> str:
+    """System tools are fixed paths; only the test root may substitute fakes."""
+    if TEST_ROOT:
+        return os.environ.get(f"MACOS_NET_TUNING_{name}_BIN", default)
+    return default
+
+
+LAUNCHCTL = _tool("LAUNCHCTL", "/bin/launchctl")
+SYSCTL = _tool("SYSCTL", "/usr/sbin/sysctl")
+SUDO = _tool("SUDO", "/usr/bin/sudo")
+INSTALL = _tool("INSTALL", "/usr/bin/install")
+RM = _tool("RM", "/bin/rm")
+CP = _tool("CP", "/bin/cp")
+PLUTIL = _tool("PLUTIL", "/usr/bin/plutil")
+UNAME = _tool("UNAME", "/usr/bin/uname")
+VERIFY_ATTEMPTS = int(
+    os.environ.get("MACOS_NET_TUNING_VERIFY_ATTEMPTS", "31") if TEST_ROOT else 31
+)
+VERIFY_INTERVAL = float(
+    os.environ.get("MACOS_NET_TUNING_VERIFY_INTERVAL", "0.1") if TEST_ROOT else 0.1
+)
+
+Values = dict[str, int]
+
+
+class FailureError(Exception):
+    """A diagnosed failure that exits with a status code."""
+
+    def __init__(self, message: str, code: int = 1) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def run(*command: str, quiet: bool = False, silent: bool = False) -> bool:
+    """Run a command; quiet drops stdout, silent drops stdout and stderr."""
+    stdout = subprocess.DEVNULL if quiet or silent else None
+    stderr = subprocess.DEVNULL if silent else None
+    return (
+        subprocess.run(command, stdout=stdout, stderr=stderr, check=False).returncode
+        == 0
+    )
+
+
+def run_root(*command: str, quiet: bool = False, silent: bool = False) -> bool:
+    if TEST_ROOT or os.geteuid() == 0:
+        return run(*command, quiet=quiet, silent=silent)
+    return run(SUDO, *command, quiet=quiet, silent=silent)
+
+
+def authorize_root() -> None:
+    if TEST_ROOT or os.geteuid() == 0:
+        return
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        if not run(SUDO, "-v"):
+            raise FailureError("sudo authorization failed")
+    elif not run(SUDO, "-n", "true", silent=True):
+        raise FailureError(
+            "sudo authorization required; run 'sudo -v' in an interactive terminal, then retry"
+        )
+
+
+def plist_bytes() -> bytes:
+    assignments = [f"{key}={value}" for key, value in TARGETS.items()]
+    return plistlib.dumps({
+        "Label": LABEL,
+        "ProgramArguments": [SYSCTL, "-w", *assignments],
+        "RunAtLoad": True,
+    })
+
+
+def loaded() -> bool:
+    return run(LAUNCHCTL, "print", f"system/{LABEL}", silent=True)
+
+
+def read_values() -> Values | None:
+    keys = list(TARGETS)
+    completed = subprocess.run(
+        [SYSCTL, "-n", *keys],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        return None
+    lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+    if len(lines) != len(keys) or not all(line.isdigit() for line in lines):
+        return None
+    return {key: int(raw) for key, raw in zip(keys, lines, strict=True)}
+
+
+def values_satisfied(values: Values | None) -> bool:
+    if values is None:
+        return False
+    return all(values.get(key, 0) >= target for key, target in TARGETS.items())
+
+
+def format_values(values: Values | None) -> str:
+    if values is None:
+        return "unavailable"
+    return " ".join(f"{key}={values[key]}" for key in TARGETS if key in values)
+
+
+def unload() -> bool:
+    if not loaded():
+        return True
+    if not run_root(LAUNCHCTL, "bootout", f"system/{LABEL}", quiet=True):
+        return False
+    deadline = time.monotonic() + 3
+    while loaded():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+class Transaction:
+    """Back up both managed files and restore the prior state on failure."""
+
+    def __init__(self) -> None:
+        self.was_loaded = loaded()
+        self.old_values = read_values()
+        self.backup = Path(
+            tempfile.mkdtemp(prefix="macos-net-tuning.backup.", dir=TEST_ROOT or None)
+        )
+        self.keep_backup = False
+        for source, name in ((INSTALL_BIN, "executable"), (PLIST_FILE, "plist")):
+            if source.is_symlink():
+                (self.backup / f"{name}.symlink").write_text(str(source.readlink()))
+            elif source.exists():
+                if not run_root(CP, "-p", str(source), str(self.backup / name)):
+                    self.close()
+                    raise FailureError("could not back up managed files")
+            else:
+                (self.backup / f"{name}.absent").touch()
+
+    def close(self) -> None:
+        if not self.keep_backup:
+            shutil.rmtree(self.backup, ignore_errors=True)
+
+    def _restore(self, name: str, destination: Path) -> bool:
+        saved = self.backup / name
+        link = self.backup / f"{name}.symlink"
+        if link.exists():
+            return run_root(RM, "-f", str(destination)) and run_root(
+                "/bin/ln", "-s", link.read_text(), str(destination)
+            )
+        if saved.exists():
+            return run_root(RM, "-f", str(destination)) and run_root(
+                CP, "-p", str(saved), str(destination)
+            )
+        if (self.backup / f"{name}.absent").exists():
+            return run_root(RM, "-f", str(destination))
+        return False
+
+    def rollback(self) -> bool:
+        failures = []
+        if not unload():
+            failures.append("unload")
+        restored = self._restore("executable", INSTALL_BIN)
+        restored = self._restore("plist", PLIST_FILE) and restored
+        if not restored:
+            failures.append("files")
+        if self.was_loaded:
+            if not (
+                run_root(LAUNCHCTL, "bootstrap", "system", str(PLIST_FILE), silent=True)
+                and loaded()
+            ):
+                failures.append("loaded-state")
+        elif not unload():
+            failures.append("unloaded-state")
+        if self.old_values is not None:
+            restore_args = [f"{k}={v}" for k, v in self.old_values.items()]
+            if not (
+                run_root(SYSCTL, "-w", *restore_args, silent=True)
+                and read_values() == self.old_values
+            ):
+                failures.append("effective-values")
+        if failures:
+            self.keep_backup = True
+            print(
+                f"macos-net-tuning: rollback failed: {' '.join(failures)}; "
+                f"backups kept at {self.backup}",
+                file=sys.stderr,
+            )
+            return False
+        return True
+
+    def fail(self, message: str) -> int:
+        print(f"macos-net-tuning: {message}", file=sys.stderr)
+        self.rollback()
+        return 1
+
+
+def _flag(args: list[str], flag: str, usage: str) -> bool:
+    if args == [flag]:
+        return True
+    if args:
+        raise FailureError(f"usage: {usage}", 2)
+    return False
+
+
+def install_mode(args: list[str]) -> int:
+    apply = _flag(args, "--apply", "macos-net-tuning install [--apply]")
+    uname = subprocess.run([UNAME, "-s"], capture_output=True, text=True, check=False)
+    if uname.stdout.strip() != "Darwin":
+        raise FailureError("install is supported only on macOS")
+
+    with tempfile.NamedTemporaryFile(prefix="macos-net-tuning.plist.") as staged:
+        staged.write(plist_bytes())
+        staged.flush()
+        if not run(PLUTIL, "-lint", staged.name, quiet=True):
+            raise FailureError("generated plist is invalid")
+        try:
+            compile(SELF_PATH.read_bytes(), str(SELF_PATH), "exec")
+        except (OSError, SyntaxError) as error:
+            raise FailureError(f"executable is invalid: {error}") from None
+
+        if not apply:
+            print(
+                f'ready="true" executable="{INSTALL_BIN}" plist="{PLIST_FILE}" '
+                f'targets="{format_values(TARGETS)}"'
+            )
+            return 0
+
+        authorize_root()
+        transaction = Transaction()
+        try:
+            if not unload():
+                return transaction.fail(f"could not unload system/{LABEL}")
+            same_file = (
+                INSTALL_BIN.exists()
+                and not INSTALL_BIN.is_symlink()
+                and SELF_PATH.samefile(INSTALL_BIN)
+            )
+            if not same_file:
+                if not run_root(RM, "-f", str(INSTALL_BIN)):
+                    return transaction.fail(f"could not replace {INSTALL_BIN}")
+                if not run_root(
+                    INSTALL,
+                    "-o",
+                    "root",
+                    "-g",
+                    "wheel",
+                    "-m",
+                    "0755",
+                    str(SELF_PATH),
+                    str(INSTALL_BIN),
+                ):
+                    return transaction.fail(f"could not install {INSTALL_BIN}")
+            elif not (
+                run_root("/usr/sbin/chown", "root:wheel", str(INSTALL_BIN))
+                and run_root("/bin/chmod", "0755", str(INSTALL_BIN))
+            ):
+                return transaction.fail(f"could not secure {INSTALL_BIN}")
+            if not run_root(RM, "-f", str(PLIST_FILE)):
+                return transaction.fail(f"could not replace {PLIST_FILE}")
+            if not run_root(
+                INSTALL,
+                "-o",
+                "root",
+                "-g",
+                "wheel",
+                "-m",
+                "0644",
+                staged.name,
+                str(PLIST_FILE),
+            ):
+                return transaction.fail(f"could not install {PLIST_FILE}")
+            if not run_root(
+                LAUNCHCTL, "bootstrap", "system", str(PLIST_FILE), quiet=True
+            ):
+                return transaction.fail(f"could not bootstrap system/{LABEL}")
+            if not loaded():
+                return transaction.fail(f"LaunchDaemon did not load: system/{LABEL}")
+            effective = None
+            for attempt in range(VERIFY_ATTEMPTS):
+                effective = read_values()
+                if values_satisfied(effective):
+                    break
+                if attempt + 1 < VERIFY_ATTEMPTS:
+                    time.sleep(VERIFY_INTERVAL)
+            else:
+                return transaction.fail(
+                    "effective sysctl verification failed: expected at least "
+                    f"{format_values(TARGETS)}, got {format_values(effective)}"
+                )
+        finally:
+            transaction.close()
+    print(
+        f'installed="true" loaded="true" executable="{INSTALL_BIN}" plist="{PLIST_FILE}"'
+    )
+    return 0
+
+
+def status_mode(args: list[str]) -> int:
+    output_json = _flag(args, "--json", "macos-net-tuning status [--json]")
+    values = read_values()
+    report: dict[str, object] = {
+        "installed": PLIST_FILE.is_file(),
+        "binary": os.access(INSTALL_BIN, os.X_OK) and INSTALL_BIN.is_file(),
+        "loaded": loaded(),
+        "values_satisfied": values_satisfied(values),
+        "values": values or {},
+        "targets": TARGETS,
+        "owner": "",
+        "mode": "",
+        "executable": str(INSTALL_BIN),
+        "plist": str(PLIST_FILE),
+    }
+    try:
+        stat = PLIST_FILE.stat()
+    except OSError:
+        pass
+    else:
+        report["owner"] = (
+            f"{pwd.getpwuid(stat.st_uid).pw_name}:{grp.getgrgid(stat.st_gid).gr_name}"
+        )
+        report["mode"] = f"{stat.st_mode & 0o7777:o}"
+    if output_json:
+        print(json.dumps(report, separators=(",", ":")))
+    else:
+        parts = []
+        for key, value in report.items():
+            if isinstance(value, bool):
+                rendered = str(value).lower()
+            elif isinstance(value, dict):
+                rendered = " ".join(f"{k}={v}" for k, v in value.items())
+            else:
+                rendered = str(value)
+            parts.append(f'{key}="{rendered}"')
+        print(" ".join(parts))
+    healthy = all(
+        report[key] for key in ("installed", "binary", "loaded", "values_satisfied")
+    )
+    return 0 if healthy else 1
+
+
+def uninstall_mode(args: list[str]) -> int:
+    apply = _flag(args, "--apply", "macos-net-tuning uninstall [--apply]")
+    if not apply:
+        print(
+            f'planned="true" remove_executable="{INSTALL_BIN}" remove_plist="{PLIST_FILE}"'
+        )
+        return 0
+    authorize_root()
+    transaction = Transaction()
+    try:
+        if not unload():
+            return transaction.fail(
+                f"could not unload system/{LABEL}; installed files were kept"
+            )
+        if not run_root(RM, "-f", str(PLIST_FILE)):
+            return transaction.fail(f"could not remove {PLIST_FILE}")
+        if not run_root(RM, "-f", str(INSTALL_BIN)):
+            return transaction.fail(f"could not remove {INSTALL_BIN}")
+        leftovers = any(
+            path.exists() or path.is_symlink() for path in (PLIST_FILE, INSTALL_BIN)
+        )
+        if leftovers or loaded():
+            return transaction.fail("uninstall verification failed")
+    finally:
+        transaction.close()
+    print('installed="false" loaded="false" effective_until_reboot="true"')
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    command, args = (argv[0], argv[1:]) if argv else ("", [])
+    try:
+        if command == "install":
+            return install_mode(args)
+        if command == "status":
+            return status_mode(args)
+        if command == "uninstall":
+            return uninstall_mode(args)
+        if command in {"version", "help", "-h", "--help"} and args:
+            name = "version" if command == "version" else "help"
+            raise FailureError(f"usage: macos-net-tuning {name}", 2)
+        if command == "version":
+            print(f"macos-net-tuning {VERSION}")
+            return 0
+        if command in {"help", "-h", "--help"}:
+            print(USAGE, end="")
+            return 0
+        if not command:
+            print(USAGE, end="")
+            return 2
+        raise FailureError(f"unknown command: {command}", 2)
+    except FailureError as failure:
+        print(f"macos-net-tuning: {failure}", file=sys.stderr)
+        return failure.code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
