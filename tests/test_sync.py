@@ -2,7 +2,6 @@
 
 import hashlib
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -437,7 +436,14 @@ def test_check_macos_global_zshrc_and_generated_zwc(tmp_path: Path) -> None:
     )
     assert len(stale_ctime) == 1 and "stamp" in stale_ctime[0][1]
 
-    # Stale, missing, or ABI-incompatible .zwc sidecar warns when zsh is present.
+    # Non-UTF-8 corrupt stamp triggers stale warning instead of crashing check.
+    stamp.write_bytes(b"\xff\xfe\x00invalid")
+    corrupt_stamp = check_macos_global_zshrc(
+        altered, expected_sha256=sample_digest, stamp_path=stamp
+    )
+    assert len(corrupt_stamp) == 1 and "stamp" in corrupt_stamp[0][1]
+
+    # Stale or missing .zwc sidecar warns without spawning zsh (strictly read-only).
     repo = _make_mini_repo(tmp_path / "zwc_repo")
     home = tmp_path / "zwc_home"
     (home / ".local/bin").mkdir(parents=True)
@@ -448,11 +454,14 @@ def test_check_macos_global_zshrc_and_generated_zwc(tmp_path: Path) -> None:
     gen_dir.mkdir(parents=True)
     src = gen_dir / "_demo.zsh"
     src.write_text(":\n")
-    real_zsh = shutil.which("zsh")
+    zsh_called = tmp_path / "zsh_called"
+    fake_zsh = tmp_path / "fake_zsh"
+    fake_zsh.write_text(f'#!/bin/sh\necho ran > "{zsh_called}"\nexit 1\n')
+    fake_zsh.chmod(0o755)
 
     def finder(tool: str) -> str | None:
         if tool == "zsh":
-            return real_zsh or "/usr/bin/true"
+            return str(fake_zsh)
         return "/usr/bin/true" if tool in {"git", "mise", "uv", "python"} else None
 
     rc, issues = run_check(repo, home, system_name="Linux", executable_finder=finder)
@@ -463,23 +472,12 @@ def test_check_macos_global_zshrc_and_generated_zwc(tmp_path: Path) -> None:
     )
 
     zwc = gen_dir / "_demo.zsh.zwc"
-    if real_zsh:
-        # Incompatible / corrupt bytecode fails `zcompile -t` even when newer.
-        zwc.write_bytes(b"not-valid-zwc")
-        _, issues_bad = run_check(
-            repo, home, system_name="Linux", executable_finder=finder
-        )
-        assert any(
-            lvl == "WARN" and "generated.zwc" in msg and "_demo.zsh" in msg
-            for lvl, msg in issues_bad
-        )
-        subprocess.run([real_zsh, "-fc", f'zcompile -- "{src}"'], check=True)
-    else:
-        zwc.write_bytes(b"fake")
+    zwc.write_bytes(b"fake")
     _, issues_fresh = run_check(
         repo, home, system_name="Linux", executable_finder=finder
     )
     assert not any("generated.zwc" in msg for _, msg in issues_fresh)
+    assert not zsh_called.exists()
 
     # Older .zwc triggers stale warning.
     old_ns = src.stat().st_mtime_ns - 5_000_000_000

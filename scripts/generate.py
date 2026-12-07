@@ -501,9 +501,9 @@ def _zwc_path(target: Path) -> Path:
 
 
 def stale_zsh_bytecode(
-    zsh: str, sources: Sequence[Path], *, cwd: Path | None = None
+    sources: Sequence[Path], *, zsh: str | None = None, cwd: Path | None = None
 ) -> tuple[list[Path], list[Path]]:
-    """Return `(stale_sources, symlink_zwcs)` checking mtime and `zcompile -t` ABI."""
+    """Return `(stale_sources, symlink_zwcs)` via metadata and optional `zcompile -t`."""
     stale: list[Path] = []
     symlinks: list[Path] = []
     candidates: list[tuple[Path, Path]] = []
@@ -521,7 +521,7 @@ def stale_zsh_bytecode(
                 candidates.append((source, zwc))
         except OSError:
             stale.append(source)
-    if candidates:
+    if zsh and candidates:
         try:
             r = run_process_group(
                 (
@@ -547,7 +547,7 @@ def stale_zsh_bytecode(
 def _compile_zsh_functions(
     zsh: str, targets: list[Path], home: Path
 ) -> tuple[str, bool]:
-    to_compile, symlinks = stale_zsh_bytecode(zsh, targets, cwd=home)
+    to_compile, symlinks = stale_zsh_bytecode(targets, zsh=zsh, cwd=home)
     if symlinks:
         return f"ERROR   zcompile: refusing symlink target {symlinks[0]}", True
     if not to_compile:

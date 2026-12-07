@@ -206,7 +206,7 @@ def test_macos_pure_zsh_global_zshrc_mirror(tmp_path: Path) -> None:
     probe = (
         'print -r -- "GRCS=$([[ -o global_rcs ]] && echo 1 || echo 0) '
         "MARK=$+_dotfiles_skipped_global_zshrc "
-        "FN=$+functions[_dotfiles_maybe_skip_global_zshrc] "
+        "FN=$+functions[_dotfiles_should_skip_global_zshrc] "
         "COMB=$([[ -o combining_chars ]] && echo 1 || echo 0) "
         "HIST=${HISTFILE}:${HISTSIZE}:${SAVEHIST} "
         "LOG=${+dis_builtins[log]} "
@@ -279,6 +279,40 @@ def test_macos_pure_zsh_global_zshrc_mirror(tmp_path: Path) -> None:
         text=True,
     )
     assert "GRCS=0 MARK=0 FN=0" in r_nog.stdout, r_nog.stdout
+
+    # LOCAL_OPTIONS enabled at launch must still disable global_rcs in startup scope (no double init).
+    locale_marker.unlink(missing_ok=True)
+    r_localopts = subprocess.run(
+        ["/bin/zsh", "-o", "local_options", "-i", "-c", probe],
+        env={**base_env, "LANG": "en_US.UTF-8"},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "GRCS=1 MARK=0 FN=0 COMB=1" in r_localopts.stdout, r_localopts.stdout
+    assert not locale_marker.exists()
+
+    # Empty ZDOTDIR (set to "") causes Zsh to look under `/` instead of `$HOME`; keep global_rcs on.
+    priv_zdot = home / ".zshenv.private.zsh"
+    priv_zdot.write_text('ZDOTDIR=""\n')
+    try:
+        locale_marker.unlink(missing_ok=True)
+        r_empty_zdot = subprocess.run(
+            [
+                "/bin/zsh",
+                "-i",
+                "-c",
+                'print -r -- "GRCS=$([[ -o global_rcs ]] && echo 1 || echo 0)"',
+            ],
+            env={**base_env, "LANG": "en_US.UTF-8"},
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert "GRCS=1" in r_empty_zdot.stdout, r_empty_zdot.stdout
+        assert locale_marker.exists()
+    finally:
+        priv_zdot.unlink()
 
     # Unexported LANG in .zshenv.private.zsh must NOT turn on COMBINING_CHARS.
     priv = home / ".zshenv.private.zsh"

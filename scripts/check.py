@@ -87,12 +87,12 @@ def check_macos_global_zshrc(
         )
         return [("WARN", msg)]
     if stamp_path is not None:
-        expected_stamp = format_stat_stamp(st)
+        expected_stamp = format_stat_stamp(st).encode("ascii")
         try:
             current = (
                 None
                 if stamp_path.is_symlink() or not stamp_path.is_file()
-                else stamp_path.read_text()
+                else stamp_path.read_bytes()
             )
         except OSError:
             current = None
@@ -105,17 +105,17 @@ def check_macos_global_zshrc(
     return []
 
 
-def _check_generated_zwc(gen_dir: Path, zsh: str, home: Path) -> list[tuple[str, str]]:
-    sources = sorted(gen_dir.glob("*.zsh"))
-    stale_sources, symlink_zwcs = stale_zsh_bytecode(zsh, sources, cwd=home)
+def _check_generated_zwc(gen_dir: Path) -> list[tuple[str, str]]:
+    # Metadata-only so read-only `check`/`doctor` never invoke `zsh` (which reads `/etc/zshenv`).
+    stale_sources, symlink_zwcs = stale_zsh_bytecode(sorted(gen_dir.glob("*.zsh")))
     names = sorted({
         *(p.name for p in stale_sources),
         *(p.name.removesuffix(".zwc") for p in symlink_zwcs),
     })
     if names:
         msg = (
-            f"generated.zwc: missing, stale, or incompatible bytecode for "
-            f"{', '.join(names)} (run mise run generate -- --offline --apply)"
+            f"generated.zwc: missing or stale bytecode for {', '.join(names)} "
+            "(run mise run generate -- --offline --apply)"
         )
         return [("WARN", msg)]
     return []
@@ -731,8 +731,8 @@ def run_check(
                 "WARN",
                 f"generated: missing {gen_dir} (run mise run generate -- --apply)",
             ))
-        elif zsh_exe := executable_finder("zsh"):
-            tasks.append(lambda d=gen_dir, z=zsh_exe: _check_generated_zwc(d, z, home))
+        elif executable_finder("zsh") is not None:
+            tasks.append(lambda d=gen_dir: _check_generated_zwc(d))
     if include_doctor:
 
         def _lint_task() -> list[tuple[str, str]]:

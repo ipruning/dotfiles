@@ -82,27 +82,27 @@ export HOMEBREW_NO_ANALYTICS=1
 if (( _dotfiles_is_apple_zsh )) && [[ -o interactive && -o global_rcs ]]; then
   _dotfiles_zshenv_src=${(%):-%N}
   _dotfiles_zshenv_dir=${_dotfiles_zshenv_src:A:h}
-  _dotfiles_maybe_skip_global_zshrc() {
-    local zrc="${ZDOTDIR:-$HOME}/.zshrc"
-    [[ -L $_dotfiles_zshenv_src && -r $zrc && ${zrc:A} == "${_dotfiles_zshenv_dir}/.zshrc" ]] || return 0
+  _dotfiles_should_skip_global_zshrc() {
+    local zrc="${ZDOTDIR-$HOME}/.zshrc"
+    [[ -L $_dotfiles_zshenv_src && -r $zrc && ${zrc:A} == "${_dotfiles_zshenv_dir}/.zshrc" ]] || return 1
     local root="${DOTFILES_ROOT:-${_dotfiles_zshenv_dir:h}}"
     local stamp="$root/generated/macos-etc-zshrc.stamp"
-    [[ -r $stamp && -r /etc/zshrc ]] || return 0
+    [[ -r $stamp && -r /etc/zshrc ]] || return 1
     local expected
     expected=$(<"$stamp")
     expected=${expected%$'\n'}
-    [[ -n $expected ]] || return 0
-    zmodload -F zsh/stat b:zstat 2>/dev/null || return 0
+    [[ -n $expected ]] || return 1
+    zmodload -F zsh/stat b:zstat 2>/dev/null || return 1
     local -A st
-    zstat -H st -- /etc/zshrc 2>/dev/null || return 0
-    if [[ "${st[device]}:${st[inode]}:${st[size]}:${st[mtime]}:${st[ctime]}" == "$expected" ]]; then
+    zstat -H st -- /etc/zshrc 2>/dev/null || return 1
+    [[ "${st[device]}:${st[inode]}:${st[size]}:${st[mtime]}:${st[ctime]}" == "$expected" ]]
+  }
+  if [[ ! -o login ]]; then
+    if _dotfiles_should_skip_global_zshrc; then
       _dotfiles_skipped_global_zshrc=1
       setopt no_global_rcs
     fi
-  }
-  if [[ ! -o login ]]; then
-    _dotfiles_maybe_skip_global_zshrc
-    unfunction _dotfiles_maybe_skip_global_zshrc
+    unfunction _dotfiles_should_skip_global_zshrc
     unset _dotfiles_zshenv_src _dotfiles_zshenv_dir
   fi
 fi
