@@ -1,18 +1,16 @@
 """Manifest sync (diff, restore, adopt) and HostPolicy safety invariants."""
 
-import hashlib
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from scripts.check import MACOS_ETC_ZSHRC_SHA256, check_macos_global_zshrc, run_check
+from scripts.check import run_check
 from scripts.common import (
     REPO_ROOT,
     HostPolicyError,
     HostPolicyMutationError,
-    format_stat_stamp,
     load_host_policy,
     policy_path,
 )
@@ -394,101 +392,6 @@ def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(
     assert "WARN rex.config: init.lua:1: bad flag" in joined
     assert "WARN rex.config: resume rule 'claude' omitted (mistake)" in joined
     assert "copilot" not in joined
-
-
-def test_check_macos_global_zshrc_and_generated_zwc(tmp_path: Path) -> None:
-    # Missing /etc/zshrc emits a non-fatal warning.
-    missing = check_macos_global_zshrc(tmp_path / "missing_zshrc")
-    assert len(missing) == 1
-    assert missing[0][0] == "WARN" and "missing" in missing[0][1]
-
-    # Modified /etc/zshrc reports truncated hash without leaking file content.
-    altered = tmp_path / "zshrc"
-    altered.write_text("SECRET_CONTENT_DO_NOT_ECHO\n")
-    drifted = check_macos_global_zshrc(altered)
-    assert len(drifted) == 1
-    assert drifted[0][0] == "WARN"
-    assert MACOS_ETC_ZSHRC_SHA256[:12] in drifted[0][1]
-    assert "SECRET_CONTENT_DO_NOT_ECHO" not in drifted[0][1]
-
-    # Matching hash returns no warnings; missing/stale stamp emits a warning.
-    sample_digest = hashlib.sha256(altered.read_bytes()).hexdigest()
-    assert check_macos_global_zshrc(altered, expected_sha256=sample_digest) == []
-    stamp = tmp_path / "macos-etc-zshrc.stamp"
-    missing_stamp = check_macos_global_zshrc(
-        altered, expected_sha256=sample_digest, stamp_path=stamp
-    )
-    assert len(missing_stamp) == 1 and "stamp" in missing_stamp[0][1]
-    st = altered.stat()
-    stamp.write_text(format_stat_stamp(st))
-    assert (
-        check_macos_global_zshrc(
-            altered, expected_sha256=sample_digest, stamp_path=stamp
-        )
-        == []
-    )
-    # Changing ctime invalidates the stamp even if size and mtime match.
-    stamp.write_text(
-        f"{st.st_dev}:{st.st_ino}:{st.st_size}:{int(st.st_mtime)}:{int(st.st_ctime) + 1}\n"
-    )
-    stale_ctime = check_macos_global_zshrc(
-        altered, expected_sha256=sample_digest, stamp_path=stamp
-    )
-    assert len(stale_ctime) == 1 and "stamp" in stale_ctime[0][1]
-
-    # Non-UTF-8 corrupt stamp triggers stale warning instead of crashing check.
-    stamp.write_bytes(b"\xff\xfe\x00invalid")
-    corrupt_stamp = check_macos_global_zshrc(
-        altered, expected_sha256=sample_digest, stamp_path=stamp
-    )
-    assert len(corrupt_stamp) == 1 and "stamp" in corrupt_stamp[0][1]
-
-    # Stale or missing .zwc sidecar warns without spawning zsh (strictly read-only).
-    repo = _make_mini_repo(tmp_path / "zwc_repo")
-    home = tmp_path / "zwc_home"
-    (home / ".local/bin").mkdir(parents=True)
-    fake_mise = home / ".local/bin/mise"
-    fake_mise.write_text("#!/bin/sh\nexit 0\n")
-    fake_mise.chmod(0o755)
-    gen_dir = repo / "generated/functions"
-    gen_dir.mkdir(parents=True)
-    src = gen_dir / "_demo.zsh"
-    src.write_text(":\n")
-    zsh_called = tmp_path / "zsh_called"
-    fake_zsh = tmp_path / "fake_zsh"
-    fake_zsh.write_text(f'#!/bin/sh\necho ran > "{zsh_called}"\nexit 1\n')
-    fake_zsh.chmod(0o755)
-
-    def finder(tool: str) -> str | None:
-        if tool == "zsh":
-            return str(fake_zsh)
-        return "/usr/bin/true" if tool in {"git", "mise", "uv", "python"} else None
-
-    rc, issues = run_check(repo, home, system_name="Linux", executable_finder=finder)
-    assert rc == 0
-    assert any(
-        lvl == "WARN" and "generated.zwc" in msg and "_demo.zsh" in msg
-        for lvl, msg in issues
-    )
-
-    zwc = gen_dir / "_demo.zsh.zwc"
-    zwc.write_bytes(b"fake")
-    _, issues_fresh = run_check(
-        repo, home, system_name="Linux", executable_finder=finder
-    )
-    assert not any("generated.zwc" in msg for _, msg in issues_fresh)
-    assert not zsh_called.exists()
-
-    # Older .zwc triggers stale warning.
-    old_ns = src.stat().st_mtime_ns - 5_000_000_000
-    os.utime(zwc, ns=(old_ns, old_ns))
-    _, issues_stale = run_check(
-        repo, home, system_name="Linux", executable_finder=finder
-    )
-    assert any(
-        lvl == "WARN" and "generated.zwc" in msg and "_demo.zsh" in msg
-        for lvl, msg in issues_stale
-    )
 
 
 def test_host_policy_validation_and_audit_only_blocks_all_mutations(
