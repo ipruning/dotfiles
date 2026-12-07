@@ -5,9 +5,7 @@ import shlex
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
-import threading
 import time
 import tomllib
 from collections.abc import Callable, Sequence
@@ -38,16 +36,21 @@ class HostPolicy:
         return self.mode == "audit-only"
 
 
-_POLICY_CACHE: dict[Path, tuple[tuple[int, int] | None, HostPolicy]] = {}
-_POLICY_LOCK = threading.Lock()
-
-
 def expand_home(raw: str, home: Path) -> Path:
     if raw == "~":
         return home
     if raw.startswith("~/"):
         return home / raw[2:]
     return Path(raw)
+
+
+def xdg_config_home(home: Path) -> Path:
+    raw = (
+        os.environ.get("XDG_CONFIG_HOME", "").strip()
+        if home.resolve() == Path.home().resolve()
+        else ""
+    )
+    return expand_home(raw, home) if raw else home / ".config"
 
 
 def same_file(left: Path, right: Path) -> bool:
@@ -93,52 +96,36 @@ def policy_path(home: Path) -> Path:
 def load_host_policy(home: Path) -> HostPolicy:
     path = policy_path(home)
     try:
-        st = path.stat()
-        fingerprint: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+        text = path.read_text()
     except FileNotFoundError:
-        fingerprint = None
-    except OSError as error:
-        raise HostPolicyError(f"cannot read host policy {path}: {error}") from error
-
-    with _POLICY_LOCK:
-        cached = _POLICY_CACHE.get(path)
-        if cached is not None and cached[0] == fingerprint:
-            return cached[1]
-
-    if fingerprint is None:
-        policy = HostPolicy()
-    else:
-        try:
-            raw = tomllib.loads(path.read_text())
-        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
-            raise HostPolicyError(f"invalid host policy {path}: {error}") from error
-        unknown = sorted(set(raw) - {"mode", "mise_path"})
-        if unknown:
+        return HostPolicy()
+    except (OSError, UnicodeError) as error:
+        raise HostPolicyError(f"invalid host policy {path}: {error}") from error
+    try:
+        raw = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise HostPolicyError(f"invalid host policy {path}: {error}") from error
+    unknown = sorted(set(raw) - {"mode", "mise_path"})
+    if unknown:
+        raise HostPolicyError(
+            f"invalid host policy {path}: unknown fields {', '.join(unknown)}"
+        )
+    mode = raw.get("mode", "managed")
+    if mode not in {"managed", "audit-only"}:
+        raise HostPolicyError(f"invalid host policy {path}: unsupported mode {mode!r}")
+    raw_mise = raw.get("mise_path")
+    mise_path: Path | None = None
+    if raw_mise is not None:
+        if not isinstance(raw_mise, str) or not raw_mise.strip():
             raise HostPolicyError(
-                f"invalid host policy {path}: unknown fields {', '.join(unknown)}"
+                f"invalid host policy {path}: mise_path must be a non-empty string"
             )
-        mode = raw.get("mode", "managed")
-        if mode not in {"managed", "audit-only"}:
+        mise_path = expand_home(raw_mise.strip(), home)
+        if not mise_path.is_absolute():
             raise HostPolicyError(
-                f"invalid host policy {path}: unsupported mode {mode!r}"
+                f"invalid host policy {path}: mise_path must be absolute"
             )
-        raw_mise = raw.get("mise_path")
-        mise_path: Path | None = None
-        if raw_mise is not None:
-            if not isinstance(raw_mise, str) or not raw_mise.strip():
-                raise HostPolicyError(
-                    f"invalid host policy {path}: mise_path must be a non-empty string"
-                )
-            mise_path = expand_home(raw_mise.strip(), home)
-            if not mise_path.is_absolute():
-                raise HostPolicyError(
-                    f"invalid host policy {path}: mise_path must be absolute"
-                )
-        policy = HostPolicy(mode=mode, mise_path=mise_path, path=path)
-
-    with _POLICY_LOCK:
-        _POLICY_CACHE[path] = (fingerprint, policy)
-    return policy
+    return HostPolicy(mode=mode, mise_path=mise_path, path=path)
 
 
 def mutation_allowed(home: Path) -> bool:
@@ -370,8 +357,3 @@ def git_includes_private(gitconfig: Path, home: Path) -> tuple[bool, str | None]
 
 def format_command(command: Sequence[str]) -> str:
     return shlex.join(command)
-
-
-def print_status(level: str, scope: str, message: str, *, err: bool = False) -> None:
-    stream = sys.stderr if err else sys.stdout
-    print(f"{level:7s} {scope}: {message}", file=stream)

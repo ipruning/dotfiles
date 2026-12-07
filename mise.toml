@@ -58,6 +58,10 @@ run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.check "$@"'
 description = "Aggregate read-only repository and host health checks"
 run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.check --all "$@"'
 
+[tasks.audit]
+description = "Run online dependency vulnerability audits (mise and uv)"
+run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.check --audit "$@"'
+
 [tasks.clean]
 description = "Preview or apply package-manager cleanup"
 run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -m scripts.update clean "$@"'

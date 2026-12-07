@@ -17,6 +17,7 @@ Repository layout, Conventional Commits for commits and PR titles, and agent rul
 | Regenerate `generated/` | `mise run generate` | `mise run generate -- --apply` |
 | Pull and verify configured remote hosts | `mise run rollout` | `mise run rollout -- --apply` |
 | Diagnose failures | `mise run doctor` | read-only |
+| Audit locked tool/package CVEs | `mise run audit` | read-only |
 
 Every mutating task previews by default and writes only with `--apply`; pass task flags after `--` (for example `mise run update -- --apply`). Commands and services own their own CLI flags.
 
@@ -53,7 +54,7 @@ mode = "audit-only"
 mise_path = "/usr/bin/mise"
 ```
 
-`audit-only` keeps read-only tasks and previews working, and blocks `--apply` on local mutating tasks before anything is written. `mise_path` overrides `~/.local/bin/mise` as the canonical mise binary for shim checks and skips `mise self-update`. Under `audit-only`, `check` skips optional-tool warnings and `generated/functions` checks while still checking required executables, canonical mise and shims, private Git config and permissions, host-bound paths, dangling repo links, Skillshare config, and macOS services. Invalid policies fail closed. The policy does not govern `rollout`, `commands/`, or `services/`.
+`audit-only` keeps read-only tasks and previews working, and blocks `--apply` on local mutating tasks before anything is written. `mise_path` overrides `~/.local/bin/mise` as the canonical mise binary for shim checks and skips `mise self-update`. Under `audit-only`, `check` skips optional-tool warnings and `generated/functions` checks while still checking required executables, canonical mise and shims, private Git config and permissions, dangling repo links, Skillshare config, and macOS services. Invalid policies fail closed. The policy does not govern `rollout`, `commands/`, or `services/`.
 
 ## Development checks
 
@@ -61,7 +62,7 @@ mise_path = "/usr/bin/mise"
 
 - `lint` inspects repository paths, `manifest.toml`, mise alias uniqueness, and dangling symlinks with the same result on every host.
 - `secrets` scans every tracked working-tree file via `gitleaks dir` in an isolated temp directory; GitHub Actions also scans the PR/push commit range with `gitleaks git`.
-- `shell` runs `bash -n` and ShellCheck on Bash files, and `zsh -n` where zsh is installed.
+- `shell` runs `bash -n`, `sh -n`, and ShellCheck on Bash/POSIX shell files, and `zsh -n` where zsh is installed.
 
 ## Configuration drift
 
@@ -124,8 +125,9 @@ Tool owners:
 
 ## Host health and doctor
 
-- `check` reports required executables (`git`, `mise`, `uv`, `python`), canonical mise and shim targets, private Git identity and permissions, host-bound paths, dangling repo links, Skillshare YAML, macOS services (`macos-maxfiles`, `macos-session-health`, `cursoruiviewservice-watchdog`), and (on managed hosts) optional tools and `generated/functions`.
-- `doctor` adds `lint`, `diff`, `rex` config diagnostics when `rex` is installed, non-blocking vulnerability audits (`mise audit --json`, `uv audit --locked`), and external read-only probes (`mise doctor`, `brew doctor`, `gh auth status`); it skips `skillshare doctor`, which can write.
+- `check` reports required executables (`git`, `mise`, `uv`, `python`), canonical mise and shim targets, private Git identity and permissions, dangling repo links, Skillshare YAML, macOS services (`macos-maxfiles`, `macos-session-health`, `cursoruiviewservice-watchdog`), and (on managed hosts) optional tools and `generated/functions`.
+- `doctor` adds `lint`, `diff`, `rex` config diagnostics when `rex` is installed, and external read-only probes (`mise doctor`, `brew doctor`, `gh auth status`); it skips `skillshare doctor`, which can write.
+- `audit` runs on-demand online vulnerability checks (`mise audit --json`, `uv audit --locked`) as non-blocking warnings.
 - `clean` previews `mise prune`, `brew autoremove`, and `brew cleanup`, and runs them only with `--apply`.
 
 ## Host updates

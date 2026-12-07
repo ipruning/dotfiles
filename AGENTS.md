@@ -22,7 +22,7 @@ On the host side, live means the file at its `$HOME` location. The repository ro
 
 ## Working rules
 
-- `check`, `doctor`, `format`, `lint`, `shell`, `secrets`, and `diff` (plus every external command they invoke) must stay strictly read-only.
+- `audit`, `check`, `doctor`, `format`, `lint`, `shell`, `secrets`, and `diff` (plus every external command they invoke) must stay strictly read-only.
 - Every mutating task previews by default and mutates only with `--apply`; do not add `--dry-run` flags or mutate-by-default entrypoints. Preview or run the corresponding read-only check before mutating a host with `--apply`.
 - Direction: `restore` makes live point at reference; `adopt` copies live back into reference.
 - Compose modules through public functions only (`import-private-name` is enforced by Ruff).

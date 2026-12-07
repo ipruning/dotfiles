@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.check import run_check
+from scripts.check import run_audit, run_check
 from scripts.common import (
     REPO_ROOT,
     HostPolicyError,
@@ -383,15 +383,73 @@ def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(
     assert "last snapshot status=error" in joined
     assert "last notification delivery error" in joined
     assert "ERROR mise.doctor" in joined
-    assert (
-        "WARN mise.audit: gitleaks@8.30.1 CVE-2026-99999 (medium, fixed=none): demo advisory"
-        in joined
-    )
-    assert "WARN uv.audit: demo-pkg@1.0.0 GHSA-demo" in joined
+    assert "mise.audit" not in joined
+    assert "uv.audit" not in joined
     assert "ERROR rex.config: init.lua stopped before completing" in joined
     assert "WARN rex.config: init.lua:1: bad flag" in joined
     assert "WARN rex.config: resume rule 'claude' omitted (mistake)" in joined
     assert "copilot" not in joined
+
+    # Online vulnerability audits live under `run_audit` (`mise run audit`).
+    arc, aissues = run_audit(repo, executable_finder=finder)
+    ajoined = "\n".join(f"{lvl} {msg}" for lvl, msg in aissues)
+    assert arc == 0
+    assert (
+        "WARN mise.audit: gitleaks@8.30.1 CVE-2026-99999 (medium, fixed=none): demo advisory"
+        in ajoined
+    )
+    assert "WARN uv.audit: demo-pkg@1.0.0 GHSA-demo" in ajoined
+
+    # Non-zero `mise audit --json` with empty `vulnerabilities` must still warn.
+    fail_mise = tmp_path / "fail_mise"
+    fail_mise.write_text(
+        '#!/bin/sh\nprintf \'{"error":"rate limited","vulnerabilities":[]}\\n\'\nexit 1\n'
+    )
+    fail_mise.chmod(0o755)
+    arc2, aissues2 = run_audit(
+        repo, executable_finder=lambda t: str(fail_mise) if t == "mise" else None
+    )
+    assert arc2 == 0
+    assert any(lvl == "WARN" and "mise.audit:" in msg for lvl, msg in aissues2)
+
+
+def test_run_check_isolates_task_failures_and_bad_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_mini_repo(tmp_path)
+    (repo / "manifest.toml").write_text("not = [valid\n")
+    home = tmp_path / "home"
+    (home / ".local/bin").mkdir(parents=True)
+    fake_mise = home / ".local/bin/mise"
+    fake_mise.write_text("#!/bin/sh\nexit 0\n")
+    fake_mise.chmod(0o755)
+
+    bad_maxfiles = tmp_path / "macos-maxfiles"
+    bad_maxfiles.write_text("#!/bin/sh\necho '[]'\n")
+    bad_maxfiles.chmod(0o755)
+
+    monkeypatch.setattr(
+        "scripts.check._check_skillshare",
+        lambda _h: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+
+    def finder(tool: str) -> str | None:
+        if tool == "macos-maxfiles":
+            return str(bad_maxfiles)
+        return "/usr/bin/true" if tool in {"git", "mise", "uv", "python"} else None
+
+    rc, issues = run_check(
+        repo,
+        home,
+        include_doctor=True,
+        system_name="Darwin",
+        executable_finder=finder,
+    )
+    joined = "\n".join(f"{lvl} {msg}" for lvl, msg in issues)
+    assert rc == 1
+    assert "ERROR skillshare: unexpected error (boom)" in joined
+    assert "ERROR diff:" in joined
+    assert "WARN maxfiles: LaunchDaemon not loaded" in joined
 
 
 def test_host_policy_validation_and_audit_only_blocks_all_mutations(
