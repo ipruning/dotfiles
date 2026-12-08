@@ -5,9 +5,11 @@ import concurrent.futures
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -29,6 +31,8 @@ from .lint import lint_repo
 from .sync import ManifestError, inspect_drift
 
 type Issue = tuple[str, str]
+
+_GH_TOKEN_GUARD_RE = re.compile(r"get_env\s*\([^)]*['\"]GH_TOKEN['\"]")
 
 
 def _resolve_git_include(raw: str, base_dir: Path, home: Path) -> Path:
@@ -156,6 +160,48 @@ def _check_mise(home: Path) -> list[Issue]:
             except OSError:
                 return [("WARN", f"mise.shims: broken shim {entry}")]
     return []
+
+
+def _check_mise_gh_token_guards(repo_root: Path, home: Path) -> list[Issue]:
+    candidates = [
+        repo_root / "mise.local.toml",
+        xdg_config_home(home) / "skillshare/skills/mise.local.toml",
+        home / "Developer/ipruning/mise.toml",
+        home / "Developer/ipruning/mise.local.toml",
+        home / "Developer/jihuanshe/mise.toml",
+        home / "Developer/jihuanshe/mise.local.toml",
+    ]
+    seen: set[Path] = set()
+    issues: list[Issue] = []
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = path
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
+            issues.append((
+                "WARN",
+                f"mise.gh_token: unreadable {path} ({type(error).__name__})",
+            ))
+            continue
+        env = data.get("env")
+        if not isinstance(env, dict) or "GH_TOKEN" not in env:
+            continue
+        val = env["GH_TOKEN"]
+        if isinstance(val, str) and _GH_TOKEN_GUARD_RE.search(val):
+            continue
+        issues.append((
+            "WARN",
+            f"mise.gh_token: {path} overrides caller GH_TOKEN without get_env guard (match reference/Developer/ipruning/mise.toml)",
+        ))
+    return issues
 
 
 def _check_optional_tools(
@@ -565,6 +611,7 @@ def run_check(
 
     tasks: list[tuple[str, Callable[[], list[Issue]]]] = [
         ("mise", lambda: _check_mise(home)),
+        ("mise.gh_token", lambda: _check_mise_gh_token_guards(repo_root, home)),
         ("git.private", lambda: _check_git_private(home)),
         (
             "dangling_link",
