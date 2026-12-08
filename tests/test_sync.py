@@ -371,6 +371,63 @@ def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(
     assert any(lvl == "WARN" and "mise.audit:" in msg for lvl, msg in aissues2)
 
 
+def test_run_check_warns_on_unguarded_mise_gh_token(tmp_path: Path) -> None:
+    repo = _make_mini_repo(tmp_path)
+    home = tmp_path / "home"
+    sentinel_secret = "sentinel-never-print-value"
+    (repo / "mise.local.toml").write_text(
+        f'[env]\nGH_TOKEN = "{sentinel_secret}"\n',
+        encoding="utf-8",
+    )
+    skillshare_dir = home / ".config/skillshare/skills"
+    skillshare_dir.mkdir(parents=True)
+    (skillshare_dir / "mise.local.toml").write_text(
+        "[env]\nGH_TOKEN = \"{{ exec(command='gh auth token --user ipruning') }}\"\n",
+        encoding="utf-8",
+    )
+    dev_ip = home / "Developer/ipruning"
+    dev_ip.mkdir(parents=True)
+    (dev_ip / "mise.toml").write_text(
+        "[env]\n"
+        "GH_TOKEN = \"{% set cur = get_env(name='GH_TOKEN', default='') %}"
+        "{% if cur != '' %}{{ cur }}{% else %}fallback{% endif %}\"\n",
+        encoding="utf-8",
+    )
+    dev_jhs = home / "Developer/jihuanshe"
+    dev_jhs.mkdir(parents=True)
+    (dev_jhs / "mise.local.toml").write_text(
+        f"[env\nbroken = {sentinel_secret}\n",
+        encoding="utf-8",
+    )
+    fake_mise = home / ".local/bin/mise"
+    fake_mise.parent.mkdir(parents=True)
+    fake_mise.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_mise.chmod(0o755)
+
+    rc, issues = run_check(
+        repo,
+        home,
+        system_name="Linux",
+        executable_finder=lambda t: str(fake_mise) if t == "mise" else "/usr/bin/true",
+    )
+    gh_issues = [
+        msg for lvl, msg in issues if lvl == "WARN" and msg.startswith("mise.gh_token:")
+    ]
+    assert rc == 0
+    assert any(
+        str(repo / "mise.local.toml") in m and "get_env guard" in m for m in gh_issues
+    )
+    assert any(
+        str(skillshare_dir / "mise.local.toml") in m and "get_env guard" in m
+        for m in gh_issues
+    )
+    assert any(
+        str(dev_jhs / "mise.local.toml") in m and "unreadable" in m for m in gh_issues
+    )
+    assert all(str(dev_ip / "mise.toml") not in m for m in gh_issues)
+    assert all(sentinel_secret not in msg for _, msg in issues)
+
+
 def test_run_check_isolates_task_failures_and_bad_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
