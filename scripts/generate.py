@@ -80,7 +80,6 @@ COMPLETION_SPECS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("completion.codex", "codex", ("codex", "completion", "zsh"), "_codex"),
     ("completion.hunk", "hunk", ("hunk", "completion", "zsh"), "_hunk"),
     ("completion.lazygit", "lazygit", ("lazygit", "completion", "zsh"), "_lazygit"),
-    ("completion.linear", "linear", ("linear", "completions", "zsh"), "_linear"),
     ("completion.mise", "mise", ("mise", "completion", "zsh"), "_mise"),
     ("completion.op", "op", ("op", "completion", "zsh"), "_op"),
     ("completion.rumdl", "rumdl", ("rumdl", "completions", "zsh"), "_rumdl"),
