@@ -447,21 +447,21 @@ backend = "core:rust"
 specifiers = ["latest"]
 
 [[tools.skillshare]]
-version = "0.37.0"
+version = "0.37.1"
 backend = "aqua:runkids/skillshare"
 specifiers = ["latest"]
 
 [tools.skillshare."platforms.linux-x64"]
-checksum = "sha256:a396e7bd828ba46dbfe10b1449323202fa60e18f0b7c632215dd233d7ada7c28"
+checksum = "sha256:8236c8015cff32e60f8c56c041debecdbb2dbd4271fcf911e8825c3db6d1809f"
 checksum_source = "mise-versions"
-url = "https://github.com/runkids/skillshare/releases/download/v0.37.0/skillshare_0.37.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/runkids/skillshare/releases/assets/826611556"
+url = "https://github.com/runkids/skillshare/releases/download/v0.37.1/skillshare_0.37.1_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/runkids/skillshare/releases/assets/831153128"
 
 [tools.skillshare."platforms.macos-arm64"]
-checksum = "sha256:f076a220c88ddcd47226e71742508b5b5c998bfbcb32befdc84c1b12272bda69"
+checksum = "sha256:54bf951cfad8382e466c8569f76cfe97f2a2c62c8c6ac203ee9edfea1edf6fdf"
 checksum_source = "mise-versions"
-url = "https://github.com/runkids/skillshare/releases/download/v0.37.0/skillshare_0.37.0_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/runkids/skillshare/releases/assets/826611557"
+url = "https://github.com/runkids/skillshare/releases/download/v0.37.1/skillshare_0.37.1_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/runkids/skillshare/releases/assets/831153037"
 
 [[tools.starship]]
 version = "1.27.0"
