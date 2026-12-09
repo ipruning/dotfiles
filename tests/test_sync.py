@@ -403,6 +403,16 @@ def test_run_check_warns_on_unguarded_mise_gh_token(tmp_path: Path) -> None:
     fake_mise.parent.mkdir(parents=True)
     fake_mise.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     fake_mise.chmod(0o755)
+    custom_skills = home / "Developer/ipruning/skills"
+    custom_skills.mkdir(parents=True)
+    (custom_skills / "mise.local.toml").write_text(
+        "[env]\nGH_TOKEN = \"{{ exec(command='gh auth token --user ipruning') }}\"\n",
+        encoding="utf-8",
+    )
+    (home / ".config/skillshare/config.yaml").write_text(
+        "sources:\n  skills: ~/Developer/ipruning/skills\n",
+        encoding="utf-8",
+    )
 
     rc, issues = run_check(
         repo,
@@ -419,6 +429,10 @@ def test_run_check_warns_on_unguarded_mise_gh_token(tmp_path: Path) -> None:
     )
     assert any(
         str(skillshare_dir / "mise.local.toml") in m and "get_env guard" in m
+        for m in gh_issues
+    )
+    assert any(
+        str(custom_skills / "mise.local.toml") in m and "get_env guard" in m
         for m in gh_issues
     )
     assert any(
