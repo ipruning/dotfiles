@@ -162,6 +162,26 @@ def _check_mise(home: Path) -> list[Issue]:
     return []
 
 
+def _read_skillshare_skills_dir(home: Path) -> tuple[Path | None, list[Issue]]:
+    cfg = xdg_config_home(home) / "skillshare/config.yaml"
+    if not cfg.is_file():
+        return None, []
+    try:
+        data = YAML(typ="safe").load(cfg.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, YAMLError) as error:
+        return None, [("WARN", f"skillshare: invalid YAML in {cfg} ({error})")]
+    if not isinstance(data, dict):
+        return None, [("WARN", f"skillshare: invalid config structure in {cfg}")]
+    src = (
+        (data.get("sources") or {}).get("skills")
+        if isinstance(data.get("sources"), dict)
+        else data.get("source")
+    )
+    if isinstance(src, str) and src:
+        return expand_home(src, home), []
+    return None, []
+
+
 def _check_mise_gh_token_guards(repo_root: Path, home: Path) -> list[Issue]:
     candidates = [
         repo_root / "mise.local.toml",
@@ -171,6 +191,9 @@ def _check_mise_gh_token_guards(repo_root: Path, home: Path) -> list[Issue]:
         home / "Developer/jihuanshe/mise.toml",
         home / "Developer/jihuanshe/mise.local.toml",
     ]
+    skills_dir, _ = _read_skillshare_skills_dir(home)
+    if skills_dir is not None:
+        candidates.extend((skills_dir / "mise.toml", skills_dir / "mise.local.toml"))
     seen: set[Path] = set()
     issues: list[Issue] = []
     for path in candidates:
@@ -285,22 +308,11 @@ def _check_dangling_repo_links(
 
 
 def _check_skillshare(home: Path) -> list[Issue]:
-    cfg = xdg_config_home(home) / "skillshare/config.yaml"
-    if not cfg.is_file():
-        return []
-    try:
-        data = YAML(typ="safe").load(cfg.read_text())
-    except (OSError, UnicodeError, YAMLError) as error:
-        return [("WARN", f"skillshare: invalid YAML in {cfg} ({error})")]
-    if not isinstance(data, dict):
-        return [("WARN", f"skillshare: invalid config structure in {cfg}")]
-    src = (
-        (data.get("sources") or {}).get("skills")
-        if isinstance(data.get("sources"), dict)
-        else data.get("source")
-    )
-    if isinstance(src, str) and src and not expand_home(src, home).is_dir():
-        return [("WARN", f"skillshare: active source missing ({src})")]
+    skills_dir, issues = _read_skillshare_skills_dir(home)
+    if issues:
+        return issues
+    if skills_dir is not None and not skills_dir.is_dir():
+        return [("WARN", f"skillshare: active source missing ({skills_dir})")]
     return []
 
 
