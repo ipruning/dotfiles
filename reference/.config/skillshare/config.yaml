@@ -32,6 +32,14 @@ extras:
   - path: ~/.gemini/config
     mode: symlink
 
+- name: amp-local
+  source: ~/.config/skillshare/skills/extras/src
+  file: personal.local.md
+  targets:
+  - path: ~/.config/amp
+    mode: symlink
+    as: AGENTS.md
+
 ignore:
 - '**/.DS_Store'
 - '**/.git/**'
