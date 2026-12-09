@@ -9,13 +9,13 @@ importers:
   .:
     dependencies:
       '@excalidraw/cli':
-        specifier: 1.2.0
-        version: 1.2.0
+        specifier: 1.3.0
+        version: 1.3.0
 
 packages:
 
-  '@excalidraw/cli@1.2.0':
-    resolution: {integrity: sha512-PPYSoYn8GAFMvggE7J617qF4zN+XERNlbluLt8b1/w1atAV7ZOjvQ87SUbBDauPXVQdsqJlQlmOPVeGCDqrm2A==}
+  '@excalidraw/cli@1.3.0':
+    resolution: {integrity: sha512-/t/Ls1S8Ci98HnvE6gbcxvPrGYajwZocS+87QodiS83pJsEOUh6BE/voOEM1vCJiGAv6JvC0en6T+7ivELxOkA==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -26,7 +26,7 @@ packages:
 
 snapshots:
 
-  '@excalidraw/cli@1.2.0':
+  '@excalidraw/cli@1.3.0':
     dependencies:
       playwright-core: 1.63.0
 
