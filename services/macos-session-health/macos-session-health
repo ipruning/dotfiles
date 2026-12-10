@@ -10,6 +10,7 @@ exec "$python_bin" "$0" "$@"
 from __future__ import annotations
 
 import argparse
+import codecs
 import datetime as dt
 import getpass
 import json
@@ -2149,6 +2150,17 @@ def main() -> int:
             status = snapshot(args, store, "snapshot")
             return 0 if status == "ok" else 1
         if args.command == "watch":
+            # Re-exec through the resolved interpreter path so a later mise
+            # `python/latest` switch cannot break lazy stdlib imports in a
+            # long-lived daemon (e.g. `encodings.idna` when sending alerts).
+            if os.environ.get("_MACOS_SESSION_HEALTH_RESOLVED") != "1":
+                resolved_prefix = Path(sys.prefix).resolve()
+                resolved_exe = Path(sys.executable).resolve()
+                if resolved_prefix != Path(sys.prefix) and resolved_exe.is_file():
+                    store.close()
+                    os.environ["_MACOS_SESSION_HEALTH_RESOLVED"] = "1"
+                    os.execv(str(resolved_exe), [str(resolved_exe), *sys.argv])
+            codecs.lookup("idna")
             while True:
                 snapshot(args, store, "watch")
                 time.sleep(args.interval)

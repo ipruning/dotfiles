@@ -533,6 +533,23 @@ class WatchdogTest(unittest.TestCase):
             unresponsive_streak=1,
         )
 
+    def test_run_rotates_oversized_logs_only_with_apply(self) -> None:
+        self.write("footprint", 128 * MIB)
+        log_dir = self.home / "Library/Logs/cursoruiviewservice-watchdog"
+        log_dir.mkdir(parents=True)
+        out_log = log_dir / "agent.out.log"
+        out_log.write_bytes(b"x" * (5 * MIB + 1))
+
+        preview = self.run_cli("run")
+        self.assert_fields(preview, result="planned", apply=False)
+        self.assertTrue(out_log.is_file())
+        self.assertFalse((log_dir / "agent.out.log.1").exists())
+
+        applied = self.run_cli("run", "--apply")
+        self.assert_fields(applied, result="healthy", apply=True)
+        self.assertFalse(out_log.exists())
+        self.assertEqual((log_dir / "agent.out.log.1").stat().st_size, 5 * MIB + 1)
+
 
 def _run_parallel() -> int:
     started = time.monotonic()

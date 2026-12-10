@@ -43,6 +43,7 @@ EARLY_RECYCLE_THRESHOLD_BYTES = 384 * 1024**2
 REQUIRED_UNRESPONSIVE_SAMPLES = 3
 COOLDOWN_SECONDS = 5 * 60
 CHECK_INTERVAL_SECONDS = 60
+LOG_ROTATE_BYTES = 5 * 1024**2
 WRAPPER_MARKER = "# managed by cursoruiviewservice-watchdog"
 RESPONSIVENESS_SCRIPT = """
 on run argv
@@ -543,6 +544,17 @@ def kill_service(old_pid: int) -> tuple[int | None, int | None]:
     raise CliError("service PID remained alive after SIGKILL")
 
 
+def rotate_logs(max_bytes: int = LOG_ROTATE_BYTES) -> None:
+    """Rotate oversized launchd logs so launchd opens a fresh file on the next run."""
+    for name in ("agent.out.log", "agent.err.log"):
+        path = LOG_DIR / name
+        try:
+            if path.stat().st_size > max_bytes:
+                path.replace(LOG_DIR / f"{name}.1")
+        except OSError:
+            pass
+
+
 def run_mode(apply: bool, output_json: bool) -> int:
     if not apply:
         snapshot = inspect_service()
@@ -576,6 +588,7 @@ def run_mode(apply: bool, output_json: bool) -> int:
         return 0
 
     with operation_lock():
+        rotate_logs()
         snapshot = inspect_service()
         state = load_state()
         now = int(time.time())
