@@ -73,7 +73,6 @@ def native_updaters(home: Path) -> tuple[tuple[Step, tuple[str, ...]], ...]:
             ),
             (".local/bin",),
         ),
-        (Step("herdr", "herdr", ("herdr", "update"), 900), (".local/bin/herdr",)),
         (
             Step("pi", "pi", ("pi", "update"), 600),
             (".pi/agent/bin", ".pi/agent/install"),
@@ -364,8 +363,6 @@ def run_update_host(
         )
 
     for step, roots in native_updaters(home):
-        if step.tool == "herdr" and os.environ.get("HERDR_ENV") == "1":
-            continue
         found = executable_finder(step.tool)
         if not found:
             continue

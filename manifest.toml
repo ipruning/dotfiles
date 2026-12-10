@@ -50,10 +50,6 @@ xdg = ["ghui/config.json"]
 linux_lite = true
 home = [".gitcommit", ".gitconfig", ".gitignore"]
 
-[apps.herdr]
-linux_lite = true
-xdg = ["herdr/config.toml"]
-
 [apps.hushlogin]
 home = [".hushlogin"]
 

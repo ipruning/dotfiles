@@ -79,7 +79,7 @@ mise run diff -- --require-links
 - `mise run restore -- <app> --apply` moves each changed live path into `~/.local/state/dotfiles/restore-backups/` and links it to the reference.
 - `mise run adopt -- <app> --apply` copies live files into `reference/` (removing deleted files inside mapped directories; remove deleted top-level entries from `manifest.toml` instead). It writes only inside the repository and refuses while affected reference paths have uncommitted changes or ignored data. Never commit secrets.
 
-Applications that save by atomic replace (LinearMouse, Herdr, btop) turn a link back into a file or write through it; reconcile with `restore` or `adopt`. Host-specific environment belongs in `~/.zshenv.private.zsh`, which the reference `.zshenv` sources.
+Applications that save by atomic replace (LinearMouse, btop) turn a link back into a file or write through it; reconcile with `restore` or `adopt`. Host-specific environment belongs in `~/.zshenv.private.zsh`, which the reference `.zshenv` sources.
 
 ## Linux Lite
 
@@ -91,7 +91,7 @@ exec bash
 
 This adds one marked block to `~/.bashrc` (before Ubuntu's non-interactive early return) that loads `shell/bash/init.bash`, and adds `~/.private.gitconfig` to Git's includes; re-running rewrites the block in place. The Bash module prepends `~/.local/bin` and `~/.bun/bin`, activates mise in interactive shells (falling back to shims in non-interactive shells), guards Starship, Atuin (`Ctrl-R`), and Zoxide (`j`), and provides `..`, `...`, `rxs`, and path-segment `Ctrl-W`. It does not create an identity, install tools, clone private repositories, sync Skillshare, or expose `commands/`.
 
-The Linux Lite profile covers Git, mise, Herdr, Rex, Amp, Atuin, and btop, and reports missing optional capabilities as warnings.
+The Linux Lite profile covers Git, mise, Rex, Amp, Atuin, and btop, and reports missing optional capabilities as warnings.
 
 The full Zsh reference is safe on Linux (`mise run restore -- zsh --apply`): `.zshrc` loads `shell/zsh/` and generated completions on every platform, while `.zshenv` adds `commands/` to `PATH` only on macOS, so repository commands never shadow Linux system tools. Optional integrations degrade when their tools are absent.
 
@@ -119,7 +119,6 @@ Tool owners:
 | GitHub CLI, Hunk, Lazygit, Lazydocker, Starship, Zoxide, Skillshare | shared mise baseline on every platform; GitHub CLI runs through its shim so directory `[env]` values such as `GH_TOKEN` apply |
 | Atuin | shared baseline, compiled per host from the pinned fork revision; only `config.toml` is restored |
 | btop | Homebrew on macOS; shared baseline on Linux (Debian's 1.2/1.3 rewrite the linked config) |
-| Herdr | official installer at `~/.local/bin/herdr` (`curl -fsSL https://herdr.dev/install.sh \| sh`) |
 | Pi | official installer under `~/.pi/agent/install` (`curl -fsSL https://pi.dev/install.sh \| sh`) |
 | Codex | host package manager (Homebrew, APT, Omarchy); version differences are not drift |
 
@@ -137,7 +136,7 @@ Tool owners:
 - `brew update`, `brew upgrade --formula`, and `brew upgrade --cask` (no sudo);
 - `mise self-update` (standalone owner only), `mise install --locked` for already-installed shared tools, and `mise reshim --force`;
 - `bun update -g` (when `~/.bun/install/global/package.json` exists), `uv tool upgrade --all`, `tldr --update`, `ya pkg install --discard`, and `gh extension upgrade --all`;
-- native self-updaters (`sprite`, `amp`, `agy`, `claude`, `tigris`, `herdr`, `pi` plus `pi update --extensions`, `codex`, `droid`, `grok`, `claude-science`, `ntn`, `rotom`, `jh`) only when the executable lives in its own install root (mise, Homebrew, and unknown owners are skipped; `herdr` is skipped when `HERDR_ENV=1`; `jh upgrade` requires an active `jh auth login --remote` session);
+- native self-updaters (`sprite`, `amp`, `agy`, `claude`, `tigris`, `pi` plus `pi update --extensions`, `codex`, `droid`, `grok`, `claude-science`, `ntn`, `rotom`, `jh`) only when the executable lives in its own install root (mise, Homebrew, and unknown owners are skipped; `jh upgrade` requires an active `jh auth login --remote` session);
 - `mise run generate -- --offline --apply`.
 
 `update` never changes the shared declaration, installs missing tools, restores configuration, pulls Git, cleans versions, or restarts services or shells. A live declaration that differs from the reference makes the mise step report the conflict.
