@@ -2,6 +2,7 @@
 
 import argparse
 import concurrent.futures
+import filecmp
 import json
 import os
 import platform
@@ -33,6 +34,7 @@ from .sync import ManifestError, inspect_drift
 type Issue = tuple[str, str]
 
 _GH_TOKEN_GUARD_RE = re.compile(r"get_env\s*\([^)]*['\"]GH_TOKEN['\"]")
+_SERVICE_LOG_WARN_BYTES = 10 * 1024**2
 
 
 def _resolve_git_include(raw: str, base_dir: Path, home: Path) -> Path:
@@ -331,7 +333,53 @@ def _query_service_json(
         return None, ("WARN", f"{label}: invalid JSON from status")
 
 
-def _check_macos_services(executable_finder: ExecutableFinder) -> list[Issue]:
+def _check_service_runtime_and_logs(
+    label: str,
+    repo_root: Path,
+    home: Path,
+    service_name: str,
+    runtime_raw: object,
+) -> list[Issue]:
+    issues: list[Issue] = []
+    repo_src = repo_root / "services" / service_name / service_name
+    if isinstance(runtime_raw, str) and runtime_raw and repo_src.is_file():
+        runtime_path = Path(runtime_raw)
+        try:
+            if runtime_path.is_file() and not filecmp.cmp(
+                repo_src, runtime_path, shallow=False
+            ):
+                issues.append((
+                    "WARN",
+                    (
+                        f"{label}: installed runtime differs from repo "
+                        f"(reinstall services/{service_name}/{service_name})"
+                    ),
+                ))
+        except OSError:
+            pass
+    log_dir = home / "Library/Logs" / service_name
+    for log_name in ("agent.out.log", "agent.err.log"):
+        log_path = log_dir / log_name
+        try:
+            size = log_path.stat().st_size
+        except OSError:
+            continue
+        if size > _SERVICE_LOG_WARN_BYTES:
+            issues.append((
+                "WARN",
+                (
+                    f"{label}: {log_name} is {size // (1024**2)} MiB "
+                    f"(exceeds {_SERVICE_LOG_WARN_BYTES // (1024**2)} MiB)"
+                ),
+            ))
+    return issues
+
+
+def _check_macos_services(
+    repo_root: Path,
+    home: Path,
+    executable_finder: ExecutableFinder,
+) -> list[Issue]:
     issues: list[Issue] = []
     if maxfiles := executable_finder("macos-maxfiles"):
         rec, err = _query_service_json("maxfiles", (maxfiles, "status", "--json"))
@@ -383,6 +431,15 @@ def _check_macos_services(executable_finder: ExecutableFinder) -> list[Issue]:
                         "WARN",
                         f"session_health: active alerts firing ({firing})",
                     ))
+                issues.extend(
+                    _check_service_runtime_and_logs(
+                        "session_health",
+                        repo_root,
+                        home,
+                        "macos-session-health",
+                        rec.get("runtime"),
+                    )
+                )
 
     if watchdog := executable_finder("cursoruiviewservice-watchdog"):
         rec, err = _query_service_json(
@@ -392,6 +449,21 @@ def _check_macos_services(executable_finder: ExecutableFinder) -> list[Issue]:
             issues.append(err)
         elif not isinstance(rec, dict) or not rec.get("loaded"):
             issues.append(("WARN", "cursoruiview_watchdog: LaunchAgent not loaded"))
+        else:
+            if last_err := rec.get("last_error"):
+                issues.append((
+                    "WARN",
+                    f"cursoruiview_watchdog: last error ({last_err})",
+                ))
+            issues.extend(
+                _check_service_runtime_and_logs(
+                    "cursoruiview_watchdog",
+                    repo_root,
+                    home,
+                    "cursoruiviewservice-watchdog",
+                    rec.get("runtime"),
+                )
+            )
     return issues
 
 
@@ -634,7 +706,7 @@ def run_check(
     if sys_name == "Darwin":
         tasks.append((
             "macos_services",
-            lambda: _check_macos_services(executable_finder),
+            lambda: _check_macos_services(repo_root, home, executable_finder),
         ))
     if not policy.audit_only:
         tasks.append((
