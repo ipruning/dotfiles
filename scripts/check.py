@@ -196,6 +196,8 @@ def _check_mise_gh_token_guards(repo_root: Path, home: Path) -> list[Issue]:
     skills_dir, _ = _read_skillshare_skills_dir(home)
     if skills_dir is not None:
         candidates.extend((skills_dir / "mise.toml", skills_dir / "mise.local.toml"))
+    skills_dir = skills_dir or xdg_config_home(home) / "skillshare/skills"
+    candidates.extend(skills_dir.glob("_*/mise.local.toml"))
     seen: set[Path] = set()
     issues: list[Issue] = []
     for path in candidates:
