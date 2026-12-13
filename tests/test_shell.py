@@ -58,6 +58,44 @@ def _run_pty_zsh(env: dict[str, str], command: str, timeout: float = 8.0) -> str
     return buf.decode(errors="replace")
 
 
+def test_amp_skips_only_shared_cli_guidance(tmp_path: Path) -> None:
+    if not shutil.which("zsh"):
+        pytest.skip("zsh not installed")
+
+    home = tmp_path / "test home"
+    home.mkdir()
+    (home / ".zshenv").symlink_to(REPO_ROOT / "reference/.zshenv")
+    env = {"HOME": str(home), "ZDOTDIR": str(home), "PATH": "/usr/bin:/bin"}
+
+    def ignored() -> list[str]:
+        result = subprocess.run(
+            ["zsh", "-c", 'source ~/.zshenv; print -r -- "$AMP_IGNORE_GUIDANCE_FILES"'],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert not result.stderr
+        return result.stdout.strip().split(":")
+
+    assert ignored() == [""]
+    shared = home / ".config/skillshare/skills/extras/shared/AGENTS.md"
+    shared.parent.mkdir(parents=True)
+    shared.touch()
+    codex = home / ".codex/AGENTS.md"
+    codex.parent.mkdir()
+    codex.symlink_to(shared)
+    claude = home / ".claude/CLAUDE.md"
+    claude.parent.mkdir()
+    claude.touch()
+    gemini = home / ".gemini/config/AGENTS.md"
+    gemini.parent.mkdir(parents=True)
+    gemini.symlink_to(claude)
+    assert sorted(ignored()) == sorted([str(codex), str(shared)])
+    env["AMP_IGNORE_GUIDANCE_FILES"] = f"/keep/me:{codex}"
+    assert sorted(ignored()) == sorted(["/keep/me", str(codex), str(shared)])
+
+
 def test_zsh_startup_and_lazy_compinit_in_real_pty(tmp_path: Path) -> None:
     if not shutil.which("zsh"):
         pytest.skip("zsh not installed")
