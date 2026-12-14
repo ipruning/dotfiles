@@ -409,6 +409,11 @@ def test_run_check_warns_on_unguarded_mise_gh_token(tmp_path: Path) -> None:
         "[env]\nGH_TOKEN = \"{{ exec(command='gh auth token --user ipruning') }}\"\n",
         encoding="utf-8",
     )
+    tracked = custom_skills / "_jihuanshe-skills"
+    tracked.mkdir()
+    (tracked / "mise.local.toml").write_text(
+        f'[env]\nGH_TOKEN = "{sentinel_secret}"\n', encoding="utf-8"
+    )
     (home / ".config/skillshare/config.yaml").write_text(
         "sources:\n  skills: ~/Developer/ipruning/skills\n",
         encoding="utf-8",
@@ -433,6 +438,10 @@ def test_run_check_warns_on_unguarded_mise_gh_token(tmp_path: Path) -> None:
     )
     assert any(
         str(custom_skills / "mise.local.toml") in m and "get_env guard" in m
+        for m in gh_issues
+    )
+    assert any(
+        str(tracked / "mise.local.toml") in m and "get_env guard" in m
         for m in gh_issues
     )
     assert any(
