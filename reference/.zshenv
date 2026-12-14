@@ -67,3 +67,17 @@ export HOMEBREW_NO_ANALYTICS=1
 # `reference/.zshenv.private.tpl.zsh`; repository tasks never inject secrets.
 # Missing private env must not break PATH bootstrap or non-interactive shells.
 [[ -r "$HOME/.zshenv.private.zsh" ]] && source "$HOME/.zshenv.private.zsh"
+
+# Amp already gets these instructions from its workspace, user and local settings.
+_dotfiles_amp_guidance() {
+  local shared="$HOME/.config/skillshare/skills/extras/shared/AGENTS.md" file
+  [[ -f $shared ]] || return 0
+  local -aU ignored
+  ignored=(${(s.:.)AMP_IGNORE_GUIDANCE_FILES} "$shared")
+  for file in "$HOME"/{.codex/AGENTS.md,.claude/CLAUDE.md,.pi/agent/AGENTS.md,.gemini/config/AGENTS.md}; do
+    [[ -L $file && $file -ef $shared ]] && ignored+=("$file")
+  done
+  export AMP_IGNORE_GUIDANCE_FILES="${(j.:.)ignored}"
+}
+
+_dotfiles_amp_guidance
