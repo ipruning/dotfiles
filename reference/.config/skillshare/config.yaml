@@ -1,8 +1,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/runkids/skillshare/main/schemas/config.schema.json
 
 sources:
-  skills: ~/.config/skillshare/skills
-  extras: ~/.config/skillshare/skills/extras
+  skills: ~/Developer/ipruning/ops/skills
+  extras: ~/Developer/ipruning/ops/skills/extras
 
 mode: merge
 
@@ -19,7 +19,7 @@ targets:
 
 extras:
 - name: agents
-  source: ~/.config/skillshare/skills/extras/shared
+  source: ~/Developer/ipruning/ops/skills/extras/shared
   file: AGENTS.md
   targets:
   - path: ~/.codex
@@ -33,7 +33,7 @@ extras:
     mode: symlink
 
 - name: amp-local
-  source: ~/.config/skillshare/skills/extras/src
+  source: ~/Developer/ipruning/ops/skills/extras/src
   file: personal.local.md
   targets:
   - path: ~/.config/amp

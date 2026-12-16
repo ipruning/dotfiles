@@ -70,7 +70,8 @@ export HOMEBREW_NO_ANALYTICS=1
 
 # Amp already gets these instructions from its workspace, user and local settings.
 _dotfiles_amp_guidance() {
-  local shared="$HOME/.config/skillshare/skills/extras/shared/AGENTS.md" file
+  local shared="$HOME/Developer/ipruning/ops/skills/extras/shared/AGENTS.md" file
+  [[ -f $shared ]] || shared="$HOME/.config/skillshare/skills/extras/shared/AGENTS.md"
   [[ -f $shared ]] || return 0
   local -aU ignored
   ignored=(${(s.:.)AMP_IGNORE_GUIDANCE_FILES} "$shared")
