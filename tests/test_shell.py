@@ -79,7 +79,7 @@ def test_amp_skips_only_shared_cli_guidance(tmp_path: Path) -> None:
         return result.stdout.strip().split(":")
 
     assert ignored() == [""]
-    shared = home / ".config/skillshare/skills/extras/shared/AGENTS.md"
+    shared = home / "Developer/ipruning/ops/skills/extras/shared/AGENTS.md"
     shared.parent.mkdir(parents=True)
     shared.touch()
     codex = home / ".codex/AGENTS.md"
