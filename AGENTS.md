@@ -73,7 +73,7 @@ After pushing structural dotfiles changes, preview with `mise run rollout` and s
 
 ## Skillshare boundary
 
-Global harness prompts and skills are owned by `ipruning/skills`. This repository may inspect the configured source and store its reference configuration, but it must not synchronize or rewrite global harness files.
+Global harness prompts and skills are owned by `ipruning/ops` (`skills/`). This repository may inspect the configured source and store its reference configuration, but it must not synchronize or rewrite global harness files.
 
 ## Commits and PR titles
 

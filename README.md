@@ -164,7 +164,7 @@ Each service executable owns its interface, installation, removal, tests, and ge
 
 ## Skillshare
 
-`ipruning/skills` owns global harness prompts, skills, and daily sync workflows (`mise run sync-local`, `mise run update-jihuanshe`). This repository stores only the portable configuration (`reference/.config/skillshare/config.yaml`, restored via `mise run restore -- skillshare --apply`).
+`ipruning/ops` (`skills/`) owns global harness prompts, skills, and sync workflows (`mise run skills:sync`, `mise run skills:update-jihuanshe`). This repository stores only the portable configuration (`reference/.config/skillshare/config.yaml`, restored via `mise run restore -- skillshare --apply`).
 
 Before running manual `skillshare sync`, preview without `--force` (`--force` plans pruning external symlinks such as Surge or Omarchy built-in skills):
 
