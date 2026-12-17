@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import urllib.error
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -160,13 +159,12 @@ class AlertLifecycleTest(unittest.TestCase):
         )
         self.args = SimpleNamespace(
             brrr_retry_minutes=10,
-            brrr_thread_id="macos-session-health",
+            brrr_thread="",
             brrr_interruption_level="active",
             brrr_open_url="",
             brrr_timeout=2,
             syspolicyd_log_interval_minutes=5,
         )
-        self.host = self.module["host_label"]()
         self.payloads: list[dict[str, Any]] = []
         self.delivery_ok = True
 
@@ -176,9 +174,8 @@ class AlertLifecycleTest(unittest.TestCase):
                 "exit": 0 if self.delivery_ok else 1,
                 "timeout": False,
                 "duration_ms": 1,
-                "auth_mode": "bearer",
-                "credential_source": "test",
-                "endpoint": "https://example.test/send",
+                "auth_mode": "hub",
+                "sender": "/test/brrr-send",
                 "http_status": 202 if self.delivery_ok else 503,
                 "error": "" if self.delivery_ok else "HTTP 503",
             }
@@ -217,7 +214,10 @@ class AlertLifecycleTest(unittest.TestCase):
     def test_sustained_condition_notifies_once_then_recovers_once(self) -> None:
         self.observe("bad", "bad")
         self.assertEqual(len(self.payloads), 1)
-        self.assertEqual(self.payloads[0]["title"], f"{self.host}：新程序启动失败")
+        self.assertEqual(self.payloads[0]["title"], "新程序启动失败")
+        self.assertEqual(self.payloads[0]["service"], "spawn_failed")
+        self.assertEqual(self.payloads[0]["level"], "alert")
+        self.assertNotIn("thread", self.payloads[0])
         self.assertEqual(
             self.payloads[0]["message"],
             "开 App 和跑命令会失败或卡住。先跑 macos-session-health incident 保存现场。",
@@ -230,9 +230,9 @@ class AlertLifecycleTest(unittest.TestCase):
 
         self.observe("ok")
         self.assertEqual(len(self.payloads), 2)
-        self.assertEqual(
-            self.payloads[1]["title"], f"{self.host}：新程序启动已恢复正常"
-        )
+        self.assertEqual(self.payloads[1]["title"], "新程序启动已恢复正常")
+        self.assertEqual(self.payloads[1]["service"], "spawn_failed")
+        self.assertEqual(self.payloads[1]["level"], "recovery")
         self.assertRegex(
             self.payloads[1]["message"], r"^从 \d{2}:\d{2} 起异常 \d+ 分钟。$"
         )
@@ -271,7 +271,8 @@ class AlertLifecycleTest(unittest.TestCase):
                 self.payloads.clear()
                 self.observe("bad", "bad", "bad", condition=condition, value=value)
                 self.assertEqual(len(self.payloads), 1)
-                self.assertEqual(self.payloads[0]["title"], f"{self.host}：{title}")
+                self.assertEqual(self.payloads[0]["title"], title)
+                self.assertEqual(self.payloads[0]["service"], condition)
                 self.assertEqual(
                     self.payloads[0]["message"],
                     f"{impact}先跑 macos-session-health incident 保存现场。",
@@ -327,7 +328,7 @@ class AlertLifecycleTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "probe exploded"):
                     snapshot(args, self.store, "test")
         self.assertEqual(len(self.payloads), 1)
-        self.assertEqual(self.payloads[0]["title"], f"{self.host}：健康检查脚本出错")
+        self.assertEqual(self.payloads[0]["title"], "健康检查脚本出错")
         self.assertEqual(
             self.payloads[0]["message"],
             "连续 3 次没检查成功。看 macos-session-health 的日志。",
@@ -428,40 +429,100 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(self.scan(exhausted, timed_out=True)["state"], "unknown")
 
 
+FAKE_SENDER = """\
+#!/bin/sh
+printf '%s\\n' "$@" > "$FAKE_SENDER_ARGS"
+printf '%s\\n' "${BRRR_TIMEOUT:-}" > "$FAKE_SENDER_ARGS.timeout"
+case " $* " in
+  *" --dry-run "*) printf 'auth_mode=hub\\n{"title":"host：t","thread_id":"host/macos-session-health/spawn_failed"}\\n' ;;
+  *) [ -n "${FAKE_SENDER_FAIL:-}" ] || { printf 'auth_mode=hub\\nhttp_status=202\\n'; exit 0; }
+     echo 'result=failed failure_stage=http auth_mode=hub http_status=503 error=unavailable' >&2
+     exit 1 ;;
+esac
+"""
+
+
 class DeliveryTest(unittest.TestCase):
+    """Delivery goes through brrr-send only; this CLI never speaks HTTP itself."""
+
     def setUp(self) -> None:
         self.module = runpy.run_path(str(MODULE_PATH))
         self.deliver = self.module["deliver_brrr"]
         self.globals = self.deliver.__globals__
-        self.globals["brrr_configuration"] = lambda: {
-            "configured": True,
-            "auth_mode": "bearer",
-            "endpoint": "https://example.test/send",
-            "credential_source": "test",
-            "secret": "secret",
+        self.temp_dir = tempfile.TemporaryDirectory()
+        root = Path(self.temp_dir.name)
+        self.sender = root / "bin/brrr-send"
+        self.sender.parent.mkdir()
+        self.sender.write_text(FAKE_SENDER)
+        self.sender.chmod(0o755)
+        self.args_file = root / "args"
+        self.globals["BRRR_SEND_CANDIDATES"] = (root / "missing/brrr-send", self.sender)
+        self.env = {**os.environ, "FAKE_SENDER_ARGS": str(self.args_file)}
+        self.payload = {
+            "service": "spawn_failed",
+            "title": "新程序启动失败",
+            "message": "m",
+            "level": "alert",
+            "interruption_level": "active",
+            "thread": "",
         }
 
-    def test_delivery_attempts_http_once(self) -> None:
-        calls = 0
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
 
-        def urlopen(*_args: Any, **_kwargs: Any) -> Any:
-            nonlocal calls
-            calls += 1
-            raise urllib.error.URLError("offline")
+    def sent_args(self) -> list[str]:
+        return self.args_file.read_text().splitlines()
 
-        self.globals["urllib"].request.urlopen = urlopen
-        result = self.deliver({"title": "t", "message": "m"}, 1)
-        self.assertEqual(calls, 1)
-        self.assertEqual(result["endpoint"], "https://example.test/send")
-        self.assertEqual(result["auth_mode"], "bearer")
-        self.assertEqual(result["error"], "offline")
-
-    def test_dry_run_does_not_send(self) -> None:
-        with mock.patch.object(self.globals["urllib"].request, "urlopen") as urlopen:
-            result = self.deliver({"title": "t"}, 1, dry_run=True)
-        urlopen.assert_not_called()
+    def test_delivery_passes_fields_as_brrr_send_options(self) -> None:
+        result = self.deliver(self.payload, 3, environment=self.env)
         self.assertEqual(result["exit"], 0)
-        self.assertEqual(result["payload"], {"title": "t"})
+        self.assertEqual(result["sender"], str(self.sender))
+        self.assertEqual(result["auth_mode"], "hub")
+        self.assertEqual(result["http_status"], 202)
+        self.assertEqual(
+            self.sent_args(),
+            [
+                "--source", "macos-session-health",
+                "--service", "spawn_failed",
+                "--title", "新程序启动失败",
+                "--message", "m",
+                "--level", "alert",
+                "--interruption-level", "active",
+            ],
+        )
+        self.assertEqual(
+            Path(f"{self.args_file}.timeout").read_text().strip(), "3"
+        )
+
+    def test_thread_suffix_is_passed_only_when_set(self) -> None:
+        self.deliver({**self.payload, "thread": "night"}, 3, environment=self.env)
+        args = self.sent_args()
+        self.assertEqual(args[args.index("--thread") + 1], "night")
+        self.assertNotIn("--thread-id", args)
+        self.assertNotIn("--host", args)
+
+    def test_failed_delivery_reports_sender_error(self) -> None:
+        result = self.deliver(
+            self.payload, 3, environment={**self.env, "FAKE_SENDER_FAIL": "1"}
+        )
+        self.assertEqual(result["exit"], 1)
+        self.assertEqual(result["http_status"], 503)
+        self.assertIn("error=unavailable", result["error"])
+
+    def test_dry_run_returns_the_sender_payload(self) -> None:
+        result = self.deliver(self.payload, 3, dry_run=True, environment=self.env)
+        self.assertEqual(result["exit"], 0)
+        self.assertEqual(self.sent_args()[-1], "--dry-run")
+        self.assertEqual(
+            result["payload"]["thread_id"], "host/macos-session-health/spawn_failed"
+        )
+
+    def test_missing_sender_is_unconfigured(self) -> None:
+        self.globals["BRRR_SEND_CANDIDATES"] = (self.sender.with_name("absent"),)
+        result = self.deliver(self.payload, 3, dry_run=True, environment=self.env)
+        self.assertEqual(result["exit"], 3)
+        self.assertEqual(result["auth_mode"], "unconfigured")
+        self.assertEqual(result["payload"], self.payload)
 
 
 class LifecyclePartialProgressTest(unittest.TestCase):

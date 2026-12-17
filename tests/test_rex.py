@@ -381,7 +381,7 @@ def test_actions_create_worktree_validates_branch_repo_and_main_symlink(
 
 def test_rex_lua_behavioral_replays_single_process(tmp_path: Path) -> None:
     lua_bin = _require_lua()
-    fake_brrr = tmp_path / "send-brrr"
+    fake_brrr = tmp_path / "brrr-send"
     fake_brrr.write_text("#!/bin/sh\nexit 0\n")
     fake_brrr.chmod(0o755)
     harness = tmp_path / "rex_batch_harness.lua"
@@ -463,6 +463,16 @@ run_watch_case("child_blocked", function(ctx)
   ctx.handlers["terminal.program_status_changed"]({ session_id = "s1", block_id = "b1" }, { id = "", record = recs[1] })
   ctx.fire_timers(2)
   assert(#ctx.started == 1, "child_blocked: expected 1 notification, got " .. tostring(#ctx.started))
+  -- brrr-send owns the host: argv carries source/thread suffix, never --host or --thread-id.
+  local argv = ctx.started[1]
+  local opts = {}
+  for i = 2, #argv, 2 do opts[argv[i]] = argv[i + 1] end
+  assert(argv[1] == brrr_bin, "unexpected sender: " .. tostring(argv[1]))
+  assert(opts["--source"] == "rex", "missing --source rex")
+  assert(opts["--thread"] == "b1", "unexpected --thread: " .. tostring(opts["--thread"]))
+  assert(opts["--host"] == nil and opts["--thread-id"] == nil, "legacy host/thread-id flags")
+  local title = opts["--title"] or ""
+  assert(title:sub(1, 3) == "Rex" and title:find("等待权限审批", 1, true), "unexpected title: " .. title)
 end)
 
 -- Case 2: Concurrent child approvals A & B; A clears before debounce, B MUST still notify!

@@ -23,14 +23,12 @@ import sqlite3
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
 
 
-VERSION = "3.0.0"
+VERSION = "4.0.0"
 LABEL = "com.ipruning.macos-session-health"
 USER_BIN = Path.home() / ".local" / "bin" / "macos-session-health"
 LAUNCH_AGENT = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
@@ -45,9 +43,22 @@ DEFAULT_DB = (
 SUPPORT_DIR = DEFAULT_DB.parent
 RUNTIME_CLI = SUPPORT_DIR / "macos-session-health"
 WRAPPER_MARKER = "# managed by macos-session-health"
-BRRR_ENV_FILES = (
-    Path.home() / ".config" / "brrr" / "env",
-    Path.home() / ".config" / "notify" / "brrr.env",
+# brrr-send owns notification configuration, routing, and the `<host>：` title
+# prefix; this collector only says what happened.
+BRRR_SEND_CANDIDATES = (
+    Path.home() / ".local" / "bin" / "brrr-send",
+    Path("/usr/local/bin/brrr-send"),
+)
+BRRR_SOURCE = "macos-session-health"
+BRRR_SEND_OPTIONS = (
+    ("service", "--service"),
+    ("title", "--title"),
+    ("subtitle", "--subtitle"),
+    ("message", "--message"),
+    ("level", "--level"),
+    ("interruption_level", "--interruption-level"),
+    ("thread", "--thread"),
+    ("open_url", "--open-url"),
 )
 # Each condition is a symptom the operator would feel. A condition fires only
 # after `fire_after` consecutive bad observations and resolves only after
@@ -543,7 +554,6 @@ def latest_brrr_delivery(conn: sqlite3.Connection) -> dict[str, Any]:
 def launch_agent_status(output_format: str) -> int:
     job = launchd_job()
     pid_match = re.search(r"^\s*pid = (\d+)$", job.stdout, re.MULTILINE)
-    notification = brrr_configuration(include_environment=False)
     record = {
         "installed": managed_wrapper() and RUNTIME_CLI.is_file(),
         "loaded": job.returncode == 0,
@@ -551,9 +561,7 @@ def launch_agent_status(output_format: str) -> int:
         "executable": str(USER_BIN),
         "runtime": str(RUNTIME_CLI),
         "plist": str(LAUNCH_AGENT),
-        "notification_configured": notification["configured"],
-        "notification_auth_mode": notification["auth_mode"],
-        "notification_credential_source": notification["credential_source"],
+        **notification_status(),
         **runtime_status_health(DEFAULT_DB),
     }
     print_records([record], output_format)
@@ -612,18 +620,17 @@ def compact_database(db_path: Path, output_format: str, *, apply: bool = False) 
     return 0
 
 
-def host_label() -> str:
-    return socket.gethostname().removesuffix(".local")
-
-
 def test_brrr_notification(args: argparse.Namespace) -> int:
     payload = {
-        "title": f"{host_label()}：通知测试",
+        "service": "notify-test",
+        "title": "通知测试",
         "subtitle": "macOS session health",
         "message": "这台 Mac 的健康告警会发到这里。",
-        "thread_id": args.brrr_thread_id,
+        "level": "info",
         "interruption_level": args.brrr_interruption_level,
     }
+    if args.brrr_thread:
+        payload["thread"] = args.brrr_thread
     if args.brrr_open_url:
         payload["open_url"] = args.brrr_open_url
     delivery = deliver_brrr(payload, args.brrr_timeout, dry_run=not args.apply)
@@ -1261,11 +1268,11 @@ def alert_payload(
     name: str, alert: dict[str, Any], args: argparse.Namespace, *, resolved: bool
 ) -> dict[str, Any]:
     spec = CONDITIONS[name]
-    host = host_label()
     if resolved:
         payload = {
-            "title": f"{host}：{spec['recovered']}",
+            "title": spec["recovered"],
             "message": recovery_message(alert["since"]),
+            "level": "recovery",
             "interruption_level": "passive",
         }
     else:
@@ -1277,12 +1284,15 @@ def alert_payload(
             log_minutes=args.syspolicyd_log_interval_minutes,
         )
         payload = {
-            "title": f"{host}：{spec['title']}",
+            "title": spec["title"],
             "message": f"{impact}{spec.get('action', SAVE_INCIDENT_ACTION)}",
+            "level": "alert",
             "interruption_level": args.brrr_interruption_level,
         }
+    payload["service"] = name
     payload["subtitle"] = "macOS session health"
-    payload["thread_id"] = args.brrr_thread_id
+    if args.brrr_thread:
+        payload["thread"] = args.brrr_thread
     if args.brrr_open_url:
         payload["open_url"] = args.brrr_open_url
     return payload
@@ -1314,8 +1324,7 @@ def send_alert(
         duration_ms=delivery.get("duration_ms", 0),
         http_status=delivery.get("http_status", ""),
         auth_mode=delivery["auth_mode"],
-        credential_source=delivery["credential_source"],
-        endpoint=delivery.get("endpoint", ""),
+        sender=delivery["sender"],
         error=delivery.get("error", ""),
     )
     return sent
@@ -1467,68 +1476,43 @@ def snapshot(args: argparse.Namespace, store: Store, mode: str) -> str:
     return status
 
 
-def read_brrr_secret_from_file(env_file: Path) -> str:
-    try:
-        lines = env_file.read_text().splitlines()
-    except OSError:
-        return ""
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
+def find_brrr_send() -> Path | None:
+    for candidate in BRRR_SEND_CANDIDATES:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def brrr_send_argv(
+    sender: Path, payload: dict[str, Any], *, dry_run: bool
+) -> list[str]:
+    argv = [str(sender), "--source", BRRR_SOURCE]
+    for key, flag in BRRR_SEND_OPTIONS:
+        if payload.get(key):
+            argv += [flag, str(payload[key])]
+    if dry_run:
+        argv.append("--dry-run")
+    return argv
+
+
+def parse_sender_output(stdout: str, stderr: str) -> dict[str, Any]:
+    """Pick the route, HTTP status, and sent payload out of brrr-send output."""
+    parsed: dict[str, Any] = {}
+    for line in (stdout + "\n" + stderr).splitlines():
+        line = line.strip()
+        if line.startswith("{") and "payload" not in parsed:
+            try:
+                parsed["payload"] = json.loads(line)
+            except json.JSONDecodeError:
+                pass
             continue
-        try:
-            fields = shlex.split(line, comments=True, posix=True)
-        except ValueError:
-            continue
-        if fields and fields[0] == "export":
-            # shell-idiomatic `export KEY=value` form equally valid here.
-            fields = fields[1:]
-        if len(fields) != 1 or "=" not in fields[0]:
-            continue
-        key, value = fields[0].split("=", 1)
-        if key == "BRRR_SECRET" and value:
-            return value
-    return ""
-
-
-def brrr_configuration(*, include_environment: bool = True) -> dict[str, Any]:
-    secret = os.getenv("BRRR_SECRET", "") if include_environment else ""
-    source = "environment" if secret else ""
-    candidates = list(BRRR_ENV_FILES)
-    explicit_env_file = os.getenv("BRRR_ENV_FILE", "") if include_environment else ""
-    if explicit_env_file:
-        candidates.insert(0, Path(explicit_env_file).expanduser())
-    if not secret:
-        for env_file in candidates:
-            secret = read_brrr_secret_from_file(env_file)
-            if secret:
-                source = str(env_file)
-                break
-
-    if secret:
-        return {
-            "configured": True,
-            "auth_mode": "bearer",
-            "endpoint": "https://api.brrr.now/v1/send",
-            "credential_source": source,
-            "secret": secret,
-        }
-    if Path("/exe.dev/shelley.json").is_file():
-        return {
-            "configured": True,
-            "auth_mode": "exe.dev-proxy",
-            "endpoint": "https://brrr.int.exe.xyz/v1/send",
-            "credential_source": "exe.dev-proxy",
-            "secret": "",
-        }
-
-    return {
-        "configured": False,
-        "auth_mode": "unconfigured",
-        "endpoint": "",
-        "credential_source": "",
-        "secret": "",
-    }
+        for token in line.split():
+            key, _, value = token.partition("=")
+            if key == "auth_mode" and value:
+                parsed["auth_mode"] = value
+            elif key == "http_status" and value.isdigit() and int(value):
+                parsed["http_status"] = int(value)
+    return parsed
 
 
 def deliver_brrr(
@@ -1536,61 +1520,86 @@ def deliver_brrr(
     timeout: float,
     *,
     dry_run: bool = False,
+    environment: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    config = brrr_configuration()
-    public_config = {key: value for key, value in config.items() if key != "secret"}
-    if dry_run:
-        return {
-            **public_config,
-            "exit": 0 if config["configured"] else 3,
-            "payload": payload,
-        }
-    if not config["configured"]:
-        return {
-            **public_config,
+    """Send one notification through brrr-send, which owns configuration and routing."""
+    sender = find_brrr_send()
+    if sender is None:
+        result: dict[str, Any] = {
+            "sender": "",
+            "auth_mode": "unconfigured",
             "exit": 3,
             "timeout": False,
-            "error": "brrr is not configured",
+            "error": "brrr-send not found",
         }
+        if dry_run:
+            result["payload"] = payload
+        return result
 
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
-        "utf-8"
-    )
-    headers = {"Content-Type": "application/json", "User-Agent": "macos-session-health"}
-    if config["auth_mode"] == "bearer":
-        headers["Authorization"] = f"Bearer {config['secret']}"
-
+    env = dict(os.environ if environment is None else environment)
+    env["BRRR_TIMEOUT"] = f"{timeout:g}"
     started = time.monotonic()
-    request = urllib.request.Request(
-        str(config["endpoint"]), data=body, headers=headers, method="POST"
-    )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status_code = int(response.status)
+        completed = subprocess.run(
+            brrr_send_argv(sender, payload, dry_run=dry_run),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout + 5,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
         return {
-            **public_config,
-            "exit": 0 if 200 <= status_code < 300 else 1,
-            "http_status": status_code,
+            "sender": str(sender),
+            "auth_mode": "",
+            "exit": 1,
+            "timeout": True,
+            "duration_ms": round((time.monotonic() - started) * 1000, 1),
+            "error": f"brrr-send timed out after {timeout + 5:g}s",
+        }
+    except OSError as exc:
+        return {
+            "sender": str(sender),
+            "auth_mode": "",
+            "exit": 1,
             "timeout": False,
             "duration_ms": round((time.monotonic() - started) * 1000, 1),
+            "error": f"{type(exc).__name__}: {exc}",
         }
-    except urllib.error.HTTPError as exc:
-        last_error = f"HTTP {exc.code}"
-        timed_out = False
-        http_status: int | str = exc.code
-    except (TimeoutError, urllib.error.URLError) as exc:
-        timed_out = isinstance(exc, TimeoutError) or isinstance(
-            getattr(exc, "reason", None), TimeoutError
-        )
-        last_error = str(exc.reason if isinstance(exc, urllib.error.URLError) else exc)
-        http_status = ""
-    return {
-        **public_config,
-        "exit": 1,
-        "timeout": timed_out,
+
+    parsed = parse_sender_output(completed.stdout, completed.stderr)
+    stderr_lines = [line for line in completed.stderr.splitlines() if line.strip()]
+    result = {
+        "sender": str(sender),
+        "auth_mode": parsed.get("auth_mode", ""),
+        "exit": completed.returncode,
+        "timeout": False,
         "duration_ms": round((time.monotonic() - started) * 1000, 1),
-        "http_status": http_status,
-        "error": last_error,
+        "http_status": parsed.get("http_status", ""),
+        "error": stderr_lines[-1][:300]
+        if completed.returncode != 0 and stderr_lines
+        else "",
+    }
+    if dry_run:
+        result["payload"] = parsed.get("payload", payload)
+    return result
+
+
+def notification_status() -> dict[str, Any]:
+    """Report what the LaunchAgent would use, ignoring the calling shell's BRRR_* overrides."""
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("BRRR_")
+    }
+    probe = deliver_brrr(
+        {"service": "notify-test", "title": "通知测试", "message": "status", "level": "info"},
+        5,
+        dry_run=True,
+        environment=environment,
+    )
+    return {
+        "notification_configured": probe["exit"] == 0,
+        "notification_auth_mode": probe["auth_mode"],
+        "notification_sender": probe["sender"],
     }
 
 
@@ -2015,11 +2024,9 @@ Run `macos-session-health install` to install or refresh the user LaunchAgent.
         help="Retry a failed alert delivery at most this often while it still fires.",
     )
     parser.add_argument(
-        "--brrr-thread-id",
-        default=os.getenv(
-            "MACOS_SESSION_HEALTH_BRRR_THREAD_ID", "macos-session-health"
-        ),
-        help="brrr thread_id for grouped notifications.",
+        "--brrr-thread",
+        default=os.getenv("MACOS_SESSION_HEALTH_BRRR_THREAD", ""),
+        help="Optional brrr-send --thread suffix; each condition already has its own thread.",
     )
     parser.add_argument(
         "--brrr-interruption-level",
@@ -2060,7 +2067,7 @@ Run `macos-session-health install` to install or refresh the user LaunchAgent.
     status_parser.add_argument("--format", choices=["logfmt", "json"], default="logfmt")
     notify_test_parser = subparsers.add_parser(
         "notify-test",
-        help="Validate or send one notification through the built-in brrr client.",
+        help="Validate or send one notification through brrr-send.",
     )
     notify_test_parser.add_argument(
         "--apply",
