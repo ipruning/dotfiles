@@ -61,11 +61,12 @@ alert nor clear one.
 | `syspolicyd_log_errors` | a 5-minute log scan finds errno 24 (too many open files) from `syspolicyd`, or at least 100 `SecStaticCode` failures | 2 scans | 2 scans |
 | `collector_failing` | the collector raises an exception | 3 | 3 |
 
-A firing condition sends one notification at the `active` interruption level.
-Its title names the Mac and the symptom in plain words; the message gives the
-latest value as the user would feel it and asks you to save the incident report.
+A firing condition sends one `alert` notification at the `active` interruption
+level. Its title names the symptom in plain words (`brrr-send` prefixes the
+host); the message gives the latest value as the user would feel it and asks
+you to save the incident report.
 The raw measurement stays in the `condition` and `alert` events. Resolving sends
-one `passive` recovery notification, and only if the alert itself was
+one `recovery` notification at the `passive` level, and only if the alert itself was
 delivered; it says when the alert started and how many minutes it lasted. Nothing repeats while a condition stays bad. Thresholds and the
 interruption level have CLI options and `MACOS_SESSION_HEALTH_*` environment
 variables. Run `macos-session-health --help` to list them.
@@ -141,30 +142,34 @@ explicitly from the observed facts.
 
 ## Notification delivery
 
-The single-file CLI contains its own brrr client. Credentials are looked up in
-this order:
-`BRRR_SECRET` in the environment, `BRRR_ENV_FILE`, `~/.config/brrr/env`,
-`~/.config/notify/brrr.env`, and finally the exe.dev brrr proxy.
+The CLI sends through `brrr-send`, the first executable of
+`~/.local/bin/brrr-send` and `/usr/local/bin/brrr-send`. `brrr-send` owns the
+configuration (`~/.config/brrr/env`), routing, the `<host>：` title prefix, and
+the thread ID. Each notification uses source `macos-session-health` and the
+condition name as its service, so every condition gets its own thread;
+`--brrr-thread` adds an optional `--thread` suffix. Without `brrr-send` the
+collector behaves as if notifications were not configured.
 
-Each delivery makes one bounded HTTP attempt. A failed alert delivery is
-retried at most every 10 minutes while the condition still fires. Each
-delivery records its condition, transition, HTTP status or error, and
-credential source as a `brrr_notification` event. `status --format json`
-reports the last delivery, the list of firing conditions, and whether
-notifications are configured. `mise run check` reads the same report.
+Each delivery runs `brrr-send` once, bounded by `--brrr-timeout`. A failed alert
+delivery is retried at most every 10 minutes while the condition still fires.
+Each delivery records its condition, transition, exit code, HTTP status or
+error, route, and sender path as a `brrr_notification` event.
+`status --format json` reports the last delivery, the list of firing
+conditions, and whether notifications are configured. `mise run check` reads
+the same report.
 
-Validate the payload and local credential lookup, then send:
+`notify-test` previews through `brrr-send --dry-run`; `--apply` sends:
 
 ```zsh
 macos-session-health notify-test
 macos-session-health notify-test --apply
 ```
 
-`notify-test` uses the invoking shell's credentials. Installation does not copy
-the shell's `BRRR_SECRET` or `BRRR_ENV_FILE` into the LaunchAgent. For the
-installed agent, put the secret in one of the default files above (or use the
-proxy), then check `status --format json`. That report ignores credential
-overrides from the calling shell.
+`notify-test` passes the invoking shell's environment to `brrr-send`.
+Installation does not copy the shell's `BRRR_*` variables into the LaunchAgent,
+so put the configuration in `~/.config/brrr/env`, then check
+`status --format json`. That report ignores `BRRR_*` overrides from the calling
+shell.
 
 ## Storage
 

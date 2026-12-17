@@ -38,6 +38,15 @@ case "${1:-}" in
 esac
 exit 0
 """
+# Stands in for brrr-send: configured by ~/.config/brrr/env or BRRR_HUB_URL,
+# otherwise exits 3 like the real sender.
+FAKE_BRRR_SEND = """\
+#!/bin/sh
+if [ -z "${BRRR_HUB_URL:-}" ] && [ ! -f "$HOME/.config/brrr/env" ]; then
+  echo 'auth_mode=unconfigured' && exit 3
+fi
+printf 'auth_mode=hub\\n{"title":"mac：%s","thread_id":"mac/macos-session-health/notify-test"}\\n' "$6"
+"""
 SKILLSHARE_PATH = re.compile(r"skillshare|\.agents/skills|brrr-helper")
 
 
@@ -51,9 +60,13 @@ class SessionHealthLifecycleTest(unittest.TestCase):
         fake_bin.mkdir()
         credentials = self.home / ".config/brrr/env"
         credentials.parent.mkdir(parents=True)
-        credentials.write_text("BRRR_SECRET='test-secret'\n")
+        credentials.write_text("BRRR_HUB_TOKEN='test-token'\n")
         credentials.chmod(0o600)
         self.credentials = credentials
+        self.brrr_send = self.home / ".local/bin/brrr-send"
+        self.brrr_send.parent.mkdir(parents=True)
+        self.brrr_send.write_text(FAKE_BRRR_SEND)
+        self.brrr_send.chmod(0o755)
         launchctl = fake_bin / "launchctl"
         launchctl.write_text(FAKE_LAUNCHCTL)
         launchctl.chmod(0o755)
@@ -66,7 +79,7 @@ class SessionHealthLifecycleTest(unittest.TestCase):
                 str(Path(PYTHON).parent),
                 "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             )),
-            "BRRR_SECRET": "test-secret",
+            "BRRR_HUB_URL": "https://example.test/brrr/send",
             "FAKE_LAUNCHCTL_STATE": str(self.loaded_marker),
             "FAKE_BOOTSTRAP_FAIL_ONCE": str(self.bootstrap_fail_once),
         }
@@ -138,7 +151,11 @@ class SessionHealthLifecycleTest(unittest.TestCase):
         self.assertTrue(status["installed"] and status["loaded"])
         self.assertEqual(status["pid"], 4242)
         self.assertTrue(status["notification_configured"])
-        self.assertEqual(status["notification_credential_source"], str(self.credentials))
+        self.assertEqual(status["notification_sender"], str(self.brrr_send))
+        # status ignores the shell's BRRR_* overrides, like the LaunchAgent.
+        self.credentials.unlink()
+        status = self.ok_json("status", "--format", "json")[0]  # type: ignore[index]
+        self.assertFalse(status["notification_configured"])
 
         self.bootstrap_fail_once.touch()
         failed = self.run_cli("install", "--apply")
@@ -153,8 +170,8 @@ class SessionHealthLifecycleTest(unittest.TestCase):
 
         notify = self.ok_json("notify-test")
         self.assertEqual(notify["exit"], 0)  # type: ignore[index]
-        self.assertEqual(notify["auth_mode"], "bearer")  # type: ignore[index]
-        self.assertEqual(notify["payload"]["thread_id"], "macos-session-health")  # type: ignore[index]
+        self.assertEqual(notify["auth_mode"], "hub")  # type: ignore[index]
+        self.assertEqual(notify["payload"]["title"], "mac：通知测试")  # type: ignore[index]
 
         query_db = self.root / "query.sqlite3"
         with sqlite3.connect(query_db) as conn:

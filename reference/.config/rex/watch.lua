@@ -2,8 +2,9 @@
 --   rex do ~/.config/rex/watch.lua --all [notify=true] [notify_done=true] [min_seconds=300] [debounce=2]
 --
 -- 1. Auto-labels panes as <app>@<dir> or <dir> without overwriting manual labels.
--- 2. Optional brrr.now notifications (off by default; pass notify=true to enable
+-- 2. Optional brrr-send notifications (off by default; pass notify=true to enable
 --    blocked/error alerts, and notify_done=true or min_seconds=<N> for long completions).
+--    brrr-send adds the host to titles and thread IDs.
 
 local TERMINAL = "com.superlogical.terminal"
 
@@ -39,17 +40,6 @@ local MIN_DONE_SECONDS = tonumber(args.min_seconds) or 300
 local MIN_ERROR_SECONDS = tonumber(args.min_error_seconds) or 5
 local BLOCKED_DEBOUNCE = tonumber(args.debounce) or 2
 
-local function detect_hostname()
-  local r = rex.exec({ "hostname", "-s" }, { timeout = 2 })
-  if r and r.ok and r.stdout then
-    local name = r.stdout:gsub("%s+", "")
-    if name ~= "" then
-      return name
-    end
-  end
-  return "rex"
-end
-
 local function file_exists(path)
   local fh = io.open(path, "r")
   if fh then
@@ -65,8 +55,8 @@ local function find_brrr_bin()
   end
   local home = os.getenv("HOME") or ""
   local candidates = {
-    home .. "/.local/bin/send-brrr",
-    "/usr/local/bin/send-brrr",
+    home .. "/.local/bin/brrr-send",
+    "/usr/local/bin/brrr-send",
   }
   for _, p in ipairs(candidates) do
     if file_exists(p) then
@@ -76,7 +66,6 @@ local function find_brrr_bin()
   return nil
 end
 
-local HOSTNAME = detect_hostname()
 local BRRR_BIN = NOTIFY_ENABLED and find_brrr_bin() or nil
 
 local session_labels = {}
@@ -201,24 +190,22 @@ local function short_block_id(block_id)
   return block_id:match("([0-9a-f]+)$") or block_id:sub(-8)
 end
 
-local function send_brrr(title, subtitle, message, thread_id, level)
+local function send_brrr(title, subtitle, message, thread, level)
   if not BRRR_BIN then
     return
   end
   local argv = {
     BRRR_BIN,
+    "--source",
+    "rex",
     "--title",
     title,
     "--subtitle",
     subtitle,
     "--message",
     message,
-    "--thread-id",
-    thread_id,
-    "--source",
-    "rex",
-    "--host",
-    HOSTNAME,
+    "--thread",
+    thread,
     "--level",
     level or "alert",
   }
@@ -228,7 +215,7 @@ local function send_brrr(title, subtitle, message, thread_id, level)
     stderr = false,
   })
   if err then
-    rex.log("warn", "send-brrr failed to start: " .. tostring(err))
+    rex.log("warn", "brrr-send failed to start: " .. tostring(err))
   end
 end
 
@@ -268,8 +255,7 @@ local function build_context_labels(session_id, block_id, record)
   local app = (record and (record.effective_app or record.app)) or block_app[block_id] or "终端"
   local dir = short_dir_name(block_cwd[block_id])
   local subtitle = dir and (app .. " · " .. dir) or app
-  local thread_id = "rex-" .. HOSTNAME .. "-" .. short_block_id(block_id)
-  return s_label, subtitle, thread_id
+  return s_label, subtitle, short_block_id(block_id)
 end
 
 local function schedule_blocked_check(sid, bid, rec_id, rec)
@@ -316,12 +302,12 @@ local function schedule_blocked_check(sid, bid, rec_id, rec)
     notified_blocked_ids[bid] = notified_map
 
     local kind_text = BLOCKED_KIND_ZH[fresh.kind or snap_rec.kind] or "等待确认"
-    local s_label, subtitle, thread_id = build_context_labels(sid, bid, fresh)
+    local s_label, subtitle, thread = build_context_labels(sid, bid, fresh)
     send_brrr(
-      HOSTNAME .. " · " .. s_label .. "：" .. kind_text,
+      s_label .. "：" .. kind_text,
       subtitle,
       "当前任务停在人工确认环节，回 Rex 处理后继续。",
-      thread_id
+      thread
     )
   end)
 end
@@ -523,23 +509,18 @@ if BRRR_BIN then
     local elapsed = started and (os.time() - started) or 0
 
     if NOTIFY_DONE and state == "done" and prev == "working" and elapsed >= MIN_DONE_SECONDS then
-      local s_label, subtitle, thread_id = build_context_labels(sid, bid, rec)
+      local s_label, subtitle, thread = build_context_labels(sid, bid, rec)
       send_brrr(
-        HOSTNAME .. " · " .. s_label .. "：任务已完成",
+        s_label .. "：任务已完成",
         subtitle,
         "耗时 " .. format_duration_zh(elapsed) .. "，可以回 Rex 验收结果。",
-        thread_id,
+        thread,
         "info"
       )
     elseif state == "error" and elapsed >= MIN_ERROR_SECONDS then
-      local s_label, subtitle, thread_id = build_context_labels(sid, bid, rec)
+      local s_label, subtitle, thread = build_context_labels(sid, bid, rec)
       local duration_note = elapsed > 0 and ("运行 " .. format_duration_zh(elapsed) .. "后失败，") or ""
-      send_brrr(
-        HOSTNAME .. " · " .. s_label .. "：任务出错",
-        subtitle,
-        duration_note .. "请到 " .. HOSTNAME .. " 的 Rex 窗格查看输出。",
-        thread_id
-      )
+      send_brrr(s_label .. "：任务出错", subtitle, duration_note .. "请到 Rex 窗格查看输出。", thread)
     end
   end)
 end
@@ -548,11 +529,5 @@ end
 rex.after(0.2, seed_existing_state)
 rex.log(
   "info",
-  "rex watch ready on "
-    .. HOSTNAME
-    .. " (brrr="
-    .. (BRRR_BIN or "disabled")
-    .. ", min_seconds="
-    .. tostring(MIN_DONE_SECONDS)
-    .. ")"
+  "rex watch ready (brrr=" .. (BRRR_BIN or "disabled") .. ", min_seconds=" .. tostring(MIN_DONE_SECONDS) .. ")"
 )
