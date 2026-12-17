@@ -307,10 +307,6 @@ def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(
             "rex",
             '#!/bin/sh\nprintf \'%s\\n\' \'{"settings_incomplete":true,"diagnostics":[{"severity":"warning","source":"init.lua:1","message":"bad flag"}],"resume_rules_omitted":[{"name":"copilot","reason":"removed"},{"name":"claude","reason":"mistake"}]}\'\nexit 0\n',
         ),
-        (
-            "macos-session-health",
-            '#!/bin/sh\necho \'[{"loaded": true, "last_snapshot_status": "error", "last_delivery_error": "timeout"}]\'\n',
-        ),
     ):
         exe = fake_bin / name
         exe.write_text(body)
@@ -338,8 +334,6 @@ def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(
     assert "group/world-writable" in joined
     assert "does not include ~/.private.gitconfig" in joined
     assert "optional.starship" in joined
-    assert "last snapshot status=error" in joined
-    assert "last notification delivery error" in joined
     assert "ERROR mise.doctor" in joined
     assert "mise.audit" not in joined
     assert "uv.audit" not in joined
@@ -462,18 +456,12 @@ def test_run_check_isolates_task_failures_and_bad_manifest(
     fake_mise.write_text("#!/bin/sh\nexit 0\n")
     fake_mise.chmod(0o755)
 
-    bad_maxfiles = tmp_path / "macos-maxfiles"
-    bad_maxfiles.write_text("#!/bin/sh\necho '[]'\n")
-    bad_maxfiles.chmod(0o755)
-
     monkeypatch.setattr(
         "scripts.check._check_skillshare",
         lambda _h: (_ for _ in ()).throw(RuntimeError("boom")),
     )
 
     def finder(tool: str) -> str | None:
-        if tool == "macos-maxfiles":
-            return str(bad_maxfiles)
         return "/usr/bin/true" if tool in {"git", "mise", "uv", "python"} else None
 
     rc, issues = run_check(
@@ -487,60 +475,6 @@ def test_run_check_isolates_task_failures_and_bad_manifest(
     assert rc == 1
     assert "ERROR skillshare: unexpected error (boom)" in joined
     assert "ERROR diff:" in joined
-    assert "WARN maxfiles: LaunchDaemon not loaded" in joined
-
-
-def test_run_check_warns_on_macos_service_runtime_drift_error_and_large_log(
-    tmp_path: Path,
-) -> None:
-    repo = _make_mini_repo(tmp_path)
-    home = tmp_path / "home"
-    (home / ".local/bin").mkdir(parents=True)
-    fake_mise = home / ".local/bin/mise"
-    fake_mise.write_text("#!/bin/sh\nexit 0\n")
-    fake_mise.chmod(0o755)
-
-    repo_watchdog = (
-        repo / "services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog"
-    )
-    repo_watchdog.parent.mkdir(parents=True)
-    repo_watchdog.write_text("#!/bin/sh\necho v2\n")
-
-    installed_runtime = (
-        home
-        / "Library/Application Support/cursoruiviewservice-watchdog"
-        / "cursoruiviewservice-watchdog"
-    )
-    installed_runtime.parent.mkdir(parents=True)
-    installed_runtime.write_text("#!/bin/sh\necho v1\n")
-
-    log_dir = home / "Library/Logs/cursoruiviewservice-watchdog"
-    log_dir.mkdir(parents=True)
-    (log_dir / "agent.out.log").write_bytes(b"x" * (11 * 1024**2))
-
-    fake_watchdog = tmp_path / "cursoruiviewservice-watchdog"
-    fake_watchdog.write_text(
-        "#!/bin/sh\n"
-        f'printf \'{{"loaded": true, "runtime": "{installed_runtime}", '
-        '"last_error": "probe failed"}\'\n'
-    )
-    fake_watchdog.chmod(0o755)
-
-    def finder(tool: str) -> str | None:
-        if tool == "cursoruiviewservice-watchdog":
-            return str(fake_watchdog)
-        return "/usr/bin/true" if tool in {"git", "mise", "uv", "python"} else None
-
-    _, issues = run_check(
-        repo,
-        home,
-        system_name="Darwin",
-        executable_finder=finder,
-    )
-    joined = "\n".join(f"{lvl} {msg}" for lvl, msg in issues)
-    assert "WARN cursoruiview_watchdog: last error (probe failed)" in joined
-    assert "WARN cursoruiview_watchdog: installed runtime differs from repo" in joined
-    assert "WARN cursoruiview_watchdog: agent.out.log is 11 MiB" in joined
 
 
 def test_host_policy_validation_and_audit_only_blocks_all_mutations(

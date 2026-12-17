@@ -13,7 +13,6 @@ Each top-level entry owns one primitive:
 | `reference/` | reference | Desired configuration files. Compared with live files, applied only by an explicit scoped `restore`. |
 | `shell/` | shell fragment | Zsh and Bash files sourced by the reference startup files. |
 | `commands/` | command | Independent user commands on the macOS `PATH`, indexed in `commands/README.md`. |
-| `services/` | service | Self-installing macOS tools that own their installation, launchd files, tests, and runbook. |
 | `manual/` | manual config | Tracked configuration no task applies; the operator copies it by hand (browser extension settings, Zed configs, GitHub rulesets). |
 | `generated/` | generated | Ignored local output written only by `mise run generate`. Never track it or read it as host truth. |
 | `inventory/` | snapshot | Per-host software snapshots written only by `mise run inventory`; one point in time, never current host truth. |
@@ -29,14 +28,13 @@ On the host side, live means the file at its `$HOME` location. The repository ro
 - Report drift by location, file kind, and metadata only; never print or expose configuration contents in drift reports (byte comparison for regular files stays internal).
 - Use `ruamel.yaml` for YAML reads and writes. Keep persistent Python lint and type policy in Ruff or ty.
 - Never commit secrets. Track templates (`*.tpl.*`); keep materialized `*private*` files ignored. `mise run secrets` scans every tracked working-tree file via `gitleaks dir` in an isolated temp copy.
-- Run `mise run verify` before finishing changes to scripts, tests, shell files, mappings, TOML, Markdown, workflows, commands, or services.
+- Run `mise run verify` before finishing changes to scripts, tests, shell files, mappings, TOML, Markdown, workflows, or commands.
 
-## Commands and services
+## Commands
 
 - New command names use kebab-case. Runtime state, logs, and exported evidence live outside the repository.
-- For executables under `commands/` and `services/`, shell is only a thin wrapper: at most 20 lines, no arrays, and no string processing (`${var%…}`, `${var//…}`, `=~`, `sed`, `awk`, `tr`, `cut`). Anything more is a Python command (`#!/usr/bin/python3` when stdlib-only and Python 3.9+ compatible for fast startup, or `uv run --script` with PEP 723 metadata when third-party packages are needed). Sourced shell fragments under `shell/` and `reference/` are outside this limit; `.agents/setup`, `.agents/resume`, and `.agents/environment.bash` stay Bash because Amp Orb bootstrap runs before mise or uv exist.
-- A service executable owns its CLI, installation, removal, and dynamically generated launchd configuration; keep its tests and runbook beside it and do not add a second wrapper under `commands/`. `services/macos-session-health` is frozen at its current scope.
-- Verify service changes through the relevant public CLI preview, tests, or lifecycle path.
+- For executables under `commands/`, shell is only a thin wrapper: at most 20 lines, no arrays, and no string processing (`${var%…}`, `${var//…}`, `=~`, `sed`, `awk`, `tr`, `cut`). Anything more is a Python command (`#!/usr/bin/python3` when stdlib-only and Python 3.9+ compatible for fast startup, or `uv run --script` with PEP 723 metadata when third-party packages are needed). Sourced shell fragments under `shell/` and `reference/` are outside this limit; `.agents/setup`, `.agents/resume`, and `.agents/environment.bash` stay Bash because Amp Orb bootstrap runs before mise or uv exist.
+- macOS launchd services belong to `ipruning/ops` (`hosts/macbook/`); do not add them here.
 
 ## Dependency policy
 
@@ -79,5 +77,5 @@ Global harness prompts and skills are owned by `ipruning/ops` (`skills/`). This 
 
 - Both Git commit messages and GitHub PR titles follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/) with a required scope: `<type>(<scope>): <summary>`.
 - Write `<summary>` in lowercase English imperative mood with no trailing period. Append `!` before `:` for breaking changes (and explain migration in the body or a `BREAKING CHANGE:` footer when needed), for example `feat(check): add host capability checks` or `refactor(repo)!: replace mackup with manifest.toml`.
-- Allowed types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `chore`, `ci`. Choose `<scope>` from the primary area changed (such as `scripts`, `shell`, `check`, `host`, `mise`, `manifest`, `rex`, `commands`, `services`, `ci`, `docs`, `repo`).
+- Allowed types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `chore`, `ci`. Choose `<scope>` from the primary area changed (such as `scripts`, `shell`, `check`, `host`, `mise`, `manifest`, `rex`, `commands`, `ci`, `docs`, `repo`).
 - Because `main` uses squash merges (`manual/github-ruleset-main.json`), the PR title becomes the default-branch commit subject. Keep one logical change per commit and PR.

@@ -127,10 +127,6 @@ run = [
 description = "Run behavior tests"
 run = "pytest"
 
-[tasks.test-services]
-description = "Run the service test suites (macOS only)"
-run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.lint services'
-
 [tasks.typecheck]
 description = "Check Python types"
 run = "ty check scripts tests"
@@ -145,4 +141,4 @@ run = ["actionlint", "zizmor --offline .github/workflows"]
 
 [tasks.verify]
 description = "Run all repository verification"
-depends = ["format", "lint", "secrets", "shell", "typecheck", "test", "test-services", "workflows"]
+depends = ["format", "lint", "secrets", "shell", "typecheck", "test", "workflows"]

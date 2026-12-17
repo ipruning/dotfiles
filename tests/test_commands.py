@@ -309,39 +309,20 @@ def test_pep723_scripts_match_uv_lock_and_python_targets() -> None:
     for ref_py in sorted((REPO_ROOT / "reference").rglob("*.py")):
         ast.parse(ref_py.read_text(), filename=str(ref_py), feature_version=(3, 9))
 
-    for svc_dir in (
-        "cursoruiviewservice-watchdog",
-        "macos-maxfiles",
-        "macos-net-tuning",
-    ):
-        for svc_file in sorted((REPO_ROOT / "services" / svc_dir).iterdir()):
-            if svc_file.is_file() and svc_file.suffix != ".md":
-                ast.parse(
-                    svc_file.read_text(),
-                    filename=str(svc_file),
-                    feature_version=(3, 11),
-                )
-
     ruff_cfg = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["tool"]["ruff"]
     included = set(ruff_cfg["extend-include"])
     expected_extensionless: set[str] = set()
-    for base in (REPO_ROOT / "commands", REPO_ROOT / "services"):
-        for path in base.rglob("*"):
-            rel = path.relative_to(REPO_ROOT).as_posix()
-            if (
-                rel.startswith("services/macos-session-health/")
-                or path.suffix
-                or path.is_symlink()
-                or not path.is_file()
-            ):
-                continue
-            head = path.read_text(errors="replace").splitlines()[:2]
-            first = head[0] if head else ""
-            second = head[1] if len(head) >= 2 else ""
-            if first.startswith("#!") and (
-                "python" in first
-                or "uv run" in first
-                or second.lstrip().startswith(('""":', "''':"))
-            ):
-                expected_extensionless.add(rel)
+    for path in (REPO_ROOT / "commands").rglob("*"):
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        if path.suffix or path.is_symlink() or not path.is_file():
+            continue
+        head = path.read_text(errors="replace").splitlines()[:2]
+        first = head[0] if head else ""
+        second = head[1] if len(head) >= 2 else ""
+        if first.startswith("#!") and (
+            "python" in first
+            or "uv run" in first
+            or second.lstrip().startswith(('""":', "''':"))
+        ):
+            expected_extensionless.add(rel)
     assert included == expected_extensionless

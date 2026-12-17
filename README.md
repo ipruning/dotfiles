@@ -2,7 +2,7 @@
 
 Personal configuration references and maintenance tasks for macOS and Linux hosts. The repository reports drift and missing capabilities; it never overwrites `$HOME` or rebuilds a machine on its own.
 
-Repository layout, Conventional Commits for commits and PR titles, and agent rules live in [AGENTS.md](AGENTS.md). Independent macOS commands live in [commands/README.md](commands/README.md) and services in [Services](#services).
+Repository layout, Conventional Commits for commits and PR titles, and agent rules live in [AGENTS.md](AGENTS.md). Independent macOS commands live in [commands/README.md](commands/README.md); macOS services live in [Services](#services).
 
 ## Daily maintenance
 
@@ -19,7 +19,7 @@ Repository layout, Conventional Commits for commits and PR titles, and agent rul
 | Diagnose failures | `mise run doctor` | read-only |
 | Audit locked tool/package CVEs | `mise run audit` | read-only |
 
-Every mutating task previews by default and writes only with `--apply`; pass task flags after `--` (for example `mise run update -- --apply`). Commands and services own their own CLI flags.
+Every mutating task previews by default and writes only with `--apply`; pass task flags after `--` (for example `mise run update -- --apply`). Commands own their own CLI flags.
 
 - `upgrade-all` with `--apply` updates mise itself, advances the shared mise and Yazi baselines, updates Homebrew formulae/casks and other host tools, runs `mise run verify` (even if an independent host updater fails), and reports remaining manual updates (`mas`, repository `mise.toml` pins, and `uv.lock`). It does not commit or push repository changes.
 - `rollout` checks `hetzner-hio1-ccx23`, `hetzner-hel1-ex63`, `mac-mini`, and `ser9pro` (`audit-only`) in parallel; pass `--host <alias>` (repeatable) to filter. With `--apply`, it runs `git pull --ff-only`, `mise exec -- uv sync --locked`, `mise run generate -- --offline --apply` (skipped on `audit-only` hosts), `prek install`, `check`, `verify`, and `diff`.
@@ -54,11 +54,11 @@ mode = "audit-only"
 mise_path = "/usr/bin/mise"
 ```
 
-`audit-only` keeps read-only tasks and previews working, and blocks `--apply` on local mutating tasks before anything is written. `mise_path` overrides `~/.local/bin/mise` as the canonical mise binary for shim checks and skips `mise self-update`. Under `audit-only`, `check` skips optional-tool warnings and `generated/functions` checks while still checking required executables, canonical mise and shims, private Git config and permissions, dangling repo links, Skillshare config, and macOS services. Invalid policies fail closed. The policy does not govern `rollout`, `commands/`, or `services/`.
+`audit-only` keeps read-only tasks and previews working, and blocks `--apply` on local mutating tasks before anything is written. `mise_path` overrides `~/.local/bin/mise` as the canonical mise binary for shim checks and skips `mise self-update`. Under `audit-only`, `check` skips optional-tool warnings and `generated/functions` checks while still checking required executables, canonical mise and shims, private Git config and permissions, dangling repo links, and Skillshare config. Invalid policies fail closed. The policy does not govern `rollout` or `commands/`.
 
 ## Development checks
 
-`mise run verify` is the gate for local work and GitHub Actions (Linux x64 and macOS ARM64): `format` (check-only: Ruff across all tracked Python files except frozen `macos-session-health`, StyLua, tombi, rumdl), `lint`, `secrets` (`gitleaks`), `shell`, `typecheck` (`ty`), `test` (`pytest`), `test-services` (macOS only), and `workflows` (`actionlint`, `zizmor`). CI installs `luajit` for Rex Lua behavioral tests (skipped locally when `luajit`/`lua` is absent) and fails if verification changes any file. Amp Orbs provision through `.agents/setup` and check offline with `.agents/resume`; they never apply host configuration.
+`mise run verify` is the gate for local work and GitHub Actions (Linux x64 and macOS ARM64): `format` (check-only: Ruff across all tracked Python files, StyLua, tombi, rumdl), `lint`, `secrets` (`gitleaks`), `shell`, `typecheck` (`ty`), `test` (`pytest`), and `workflows` (`actionlint`, `zizmor`). CI installs `luajit` for Rex Lua behavioral tests (skipped locally when `luajit`/`lua` is absent) and fails if verification changes any file. Amp Orbs provision through `.agents/setup` and check offline with `.agents/resume`; they never apply host configuration.
 
 - `lint` inspects repository paths, `manifest.toml`, mise alias uniqueness, and dangling symlinks with the same result on every host.
 - `secrets` scans every tracked working-tree file via `gitleaks dir` in an isolated temp directory; GitHub Actions also scans the PR/push commit range with `gitleaks git`.
@@ -124,7 +124,7 @@ Tool owners:
 
 ## Host health and doctor
 
-- `check` reports required executables (`git`, `mise`, `uv`, `python`), canonical mise and shim targets, private Git identity and permissions, dangling repo links, Skillshare YAML, macOS services (`macos-maxfiles`, `macos-net-tuning`, `macos-session-health`, `cursoruiviewservice-watchdog`), and (on managed hosts) optional tools and `generated/functions`.
+- `check` reports required executables (`git`, `mise`, `uv`, `python`), canonical mise and shim targets, private Git identity and permissions, dangling repo links, Skillshare YAML, and (on managed hosts) optional tools and `generated/functions`.
 - `doctor` adds `lint`, `diff`, `rex` config diagnostics when `rex` is installed, and external read-only probes (`mise doctor`, `brew doctor`, `gh auth status`); it skips `skillshare doctor`, which can write.
 - `audit` runs on-demand online vulnerability checks (`mise audit --json`, `uv audit --locked`) as non-blocking warnings.
 - `clean` previews `mise prune`, `brew autoremove`, and `brew cleanup`, and runs them only with `--apply`.
@@ -155,12 +155,7 @@ Generated Atuin and Zoxide integrations for Zsh and Bash call the shared mise bi
 
 ## Services
 
-Each service executable owns its interface, installation, removal, tests, and generated launchd configuration; its runbook owns operation and recovery:
-
-- [`macos-session-health`](services/macos-session-health/README.md): alerts on persistent session symptoms and keeps incident evidence;
-- [`macos-maxfiles`](services/macos-maxfiles/README.md): machine-wide file limit lifecycle and rollback;
-- [`macos-net-tuning`](services/macos-net-tuning/README.md): machine-wide TCP/socket buffer sysctl lifecycle and rollback;
-- [`cursoruiviewservice-watchdog`](services/cursoruiviewservice-watchdog/README.md): bounded recovery from Apple's text-cursor service memory growth.
+`ipruning/ops` owns the macOS launchd services (`macos-session-health`, `cursoruiviewservice-watchdog`, `rex-watch`, maxfiles, and net sysctl tuning); install, check, and remove them with [hosts/macbook/README.md](https://github.com/ipruning/ops/blob/main/hosts/macbook/README.md).
 
 ## Skillshare
 

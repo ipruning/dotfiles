@@ -24,7 +24,7 @@ name = "Ruff lint"
 entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked ruff check --force-exclude"
 language = "system"
 stages = ["pre-commit"]
-files = '(\.py$|^pyproject\.toml$|^commands/|^services/)'
+files = '(\.py$|^pyproject\.toml$|^commands/)'
 pass_filenames = false
 require_serial = true
 
@@ -34,7 +34,7 @@ name = "Ruff format"
 entry = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE uv run --locked ruff format --check --force-exclude"
 language = "system"
 stages = ["pre-commit"]
-files = '(\.py$|^pyproject\.toml$|^commands/|^services/)'
+files = '(\.py$|^pyproject\.toml$|^commands/)'
 pass_filenames = false
 require_serial = true
 

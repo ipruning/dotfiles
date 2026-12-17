@@ -1,9 +1,8 @@
-"""Repository static gates: repo lint, shell syntax/ShellCheck, secrets, and service tests."""
+"""Repository static gates: repo lint, shell syntax/ShellCheck, and secrets."""
 
 import argparse
 import concurrent.futures
 import os
-import platform
 import re
 import shutil
 import subprocess
@@ -39,13 +38,6 @@ SKIP_SUFFIXES = frozenset({
     ".pyc",
 })
 SKIP_PREFIXES = ("generated/", "inventory/")
-SERVICE_TEST_SUITES = (
-    "services/macos-session-health/macos-session-health-notification-test.py",
-    "services/macos-session-health/macos-session-health-test",
-    "services/macos-maxfiles/macos-maxfiles-test",
-    "services/macos-net-tuning/macos-net-tuning-test",
-    "services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog-test",
-)
 
 
 def _tracked_files(repo_root: Path) -> list[Path]:
@@ -436,48 +428,9 @@ def scan_push_secrets(
     return completed.returncode, (completed.stdout + completed.stderr).strip()
 
 
-def run_service_tests(repo_root: Path) -> int:
-    """Run all macOS service test suites concurrently."""
-    if platform.system() != "Darwin":
-        print("skipped: service suites are macOS-only")
-        return 0
-
-    def _run(suite: str) -> tuple[str, subprocess.CompletedProcess[str]]:
-        return suite, subprocess.run(
-            [sys.executable, "-B", str(repo_root / suite)],
-            cwd=repo_root,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=len(SERVICE_TEST_SUITES)
-    ) as pool:
-        results = list(pool.map(_run, SERVICE_TEST_SUITES))
-
-    exit_code = 0
-    for suite, res in results:
-        if res.stdout:
-            sys.stdout.write(res.stdout)
-        if res.stderr:
-            sys.stderr.write(res.stderr)
-        if res.returncode != 0:
-            detail = (
-                f"signal {-res.returncode}"
-                if res.returncode < 0
-                else f"exit {res.returncode}"
-            )
-            print(f"FAILED {suite} ({detail})", file=sys.stderr)
-            exit_code = (
-                128 + (-res.returncode) if res.returncode < 0 else res.returncode
-            )
-    return exit_code
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Repository lint, shell, secret, and service-test gates."
+        description="Repository lint, shell, and secret gates."
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser(
@@ -496,7 +449,6 @@ def main(argv: list[str] | None = None) -> int:
     push_p.add_argument("--remote", default=None)
     push_p.add_argument("--floor-sha", default=None)
     push_p.add_argument("--fetch-missing-from", action="store_true")
-    sub.add_parser("services", help="Run macOS service test suites concurrently.")
     args = parser.parse_args(argv)
 
     try:
@@ -510,8 +462,6 @@ def main(argv: list[str] | None = None) -> int:
             for msg in errors:
                 print(f"ERROR   {msg}", file=sys.stderr)
             return 1 if errors else 0
-        if args.command == "services":
-            return run_service_tests(REPO_ROOT)
         if args.command == "secrets-push":
             rc, output = scan_push_secrets(
                 Path.cwd(),

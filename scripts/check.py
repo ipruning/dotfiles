@@ -2,7 +2,6 @@
 
 import argparse
 import concurrent.futures
-import filecmp
 import json
 import os
 import platform
@@ -34,7 +33,6 @@ from .sync import ManifestError, inspect_drift
 type Issue = tuple[str, str]
 
 _GH_TOKEN_GUARD_RE = re.compile(r"get_env\s*\([^)]*['\"]GH_TOKEN['\"]")
-_SERVICE_LOG_WARN_BYTES = 10 * 1024**2
 
 
 def _resolve_git_include(raw: str, base_dir: Path, home: Path) -> Path:
@@ -320,155 +318,6 @@ def _check_skillshare(home: Path) -> list[Issue]:
     return []
 
 
-def _query_service_json(
-    label: str, cmd: tuple[str, ...]
-) -> tuple[object | None, Issue | None]:
-    try:
-        r = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return None, ("WARN", f"{label}: status failed ({error})")
-    if r.returncode != 0:
-        return None, ("WARN", f"{label}: status failed ({r.stderr.strip()})")
-    try:
-        return json.loads(r.stdout), None
-    except json.JSONDecodeError:
-        return None, ("WARN", f"{label}: invalid JSON from status")
-
-
-def _check_service_runtime_and_logs(
-    label: str,
-    repo_root: Path,
-    home: Path,
-    service_name: str,
-    runtime_raw: object,
-) -> list[Issue]:
-    issues: list[Issue] = []
-    repo_src = repo_root / "services" / service_name / service_name
-    if isinstance(runtime_raw, str) and runtime_raw and repo_src.is_file():
-        runtime_path = Path(runtime_raw)
-        try:
-            if runtime_path.is_file() and not filecmp.cmp(
-                repo_src, runtime_path, shallow=False
-            ):
-                issues.append((
-                    "WARN",
-                    (
-                        f"{label}: installed runtime differs from repo "
-                        f"(reinstall services/{service_name}/{service_name})"
-                    ),
-                ))
-        except OSError:
-            pass
-    log_dir = home / "Library/Logs" / service_name
-    for log_name in ("agent.out.log", "agent.err.log"):
-        log_path = log_dir / log_name
-        try:
-            size = log_path.stat().st_size
-        except OSError:
-            continue
-        if size > _SERVICE_LOG_WARN_BYTES:
-            issues.append((
-                "WARN",
-                (
-                    f"{label}: {log_name} is {size // (1024**2)} MiB "
-                    f"(exceeds {_SERVICE_LOG_WARN_BYTES // (1024**2)} MiB)"
-                ),
-            ))
-    return issues
-
-
-def _check_macos_services(
-    repo_root: Path,
-    home: Path,
-    executable_finder: ExecutableFinder,
-) -> list[Issue]:
-    issues: list[Issue] = []
-    if maxfiles := executable_finder("macos-maxfiles"):
-        rec, err = _query_service_json("maxfiles", (maxfiles, "status", "--json"))
-        if err:
-            issues.append(err)
-        elif not isinstance(rec, dict) or not rec.get("loaded"):
-            issues.append(("WARN", "maxfiles: LaunchDaemon not loaded"))
-        elif not rec.get("limits_satisfied"):
-            issues.append((
-                "WARN",
-                f"maxfiles: limit drift ({rec.get('soft_limit')}/{rec.get('hard_limit')})",
-            ))
-
-    if net_tuning := executable_finder("macos-net-tuning"):
-        rec, err = _query_service_json("net_tuning", (net_tuning, "status", "--json"))
-        if err:
-            issues.append(err)
-        elif not isinstance(rec, dict) or not rec.get("loaded"):
-            issues.append(("WARN", "net_tuning: LaunchDaemon not loaded"))
-        elif not rec.get("values_satisfied"):
-            issues.append(("WARN", f"net_tuning: sysctl drift ({rec.get('values')})"))
-
-    if health := executable_finder("macos-session-health"):
-        recs, err = _query_service_json(
-            "session_health", (health, "status", "--format", "json")
-        )
-        if err:
-            issues.append(err)
-        else:
-            rec = recs[0] if isinstance(recs, list) and recs else recs
-            if not isinstance(rec, dict) or not rec.get("loaded"):
-                issues.append(("WARN", "session_health: LaunchAgent not loaded"))
-            else:
-                snap_status = rec.get("last_snapshot_status")
-                if snap_status and snap_status != "ok":
-                    issues.append((
-                        "WARN",
-                        f"session_health: last snapshot status={snap_status}",
-                    ))
-                if not rec.get("last_snapshot_at"):
-                    issues.append(("WARN", "session_health: no snapshot recorded yet"))
-                if delivery_err := rec.get("last_delivery_error"):
-                    issues.append((
-                        "WARN",
-                        f"session_health: last notification delivery error ({delivery_err})",
-                    ))
-                if firing := rec.get("firing"):
-                    issues.append((
-                        "WARN",
-                        f"session_health: active alerts firing ({firing})",
-                    ))
-                issues.extend(
-                    _check_service_runtime_and_logs(
-                        "session_health",
-                        repo_root,
-                        home,
-                        "macos-session-health",
-                        rec.get("runtime"),
-                    )
-                )
-
-    if watchdog := executable_finder("cursoruiviewservice-watchdog"):
-        rec, err = _query_service_json(
-            "cursoruiview_watchdog", (watchdog, "status", "--json")
-        )
-        if err:
-            issues.append(err)
-        elif not isinstance(rec, dict) or not rec.get("loaded"):
-            issues.append(("WARN", "cursoruiview_watchdog: LaunchAgent not loaded"))
-        else:
-            if last_err := rec.get("last_error"):
-                issues.append((
-                    "WARN",
-                    f"cursoruiview_watchdog: last error ({last_err})",
-                ))
-            issues.extend(
-                _check_service_runtime_and_logs(
-                    "cursoruiview_watchdog",
-                    repo_root,
-                    home,
-                    "cursoruiviewservice-watchdog",
-                    rec.get("runtime"),
-                )
-            )
-    return issues
-
-
 def _check_rex_config(home: Path, rex_exe: str) -> list[Issue]:
     cfg = xdg_config_home(home) / "rex/init.lua"
     if not cfg.is_file():
@@ -705,11 +554,6 @@ def run_check(
         ),
         ("skillshare", lambda: _check_skillshare(home)),
     ]
-    if sys_name == "Darwin":
-        tasks.append((
-            "macos_services",
-            lambda: _check_macos_services(repo_root, home, executable_finder),
-        ))
     if not policy.audit_only:
         tasks.append((
             "optional",

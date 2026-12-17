@@ -30,7 +30,6 @@ testpaths = ["tests"]
 extend-exclude = [
     "*.md",
     "reference/.config/mise/locks",
-    "services/macos-session-health",
 ]
 extend-include = [
     "commands/autocorrect-text",
@@ -40,12 +39,6 @@ extend-include = [
     "commands/scratch",
     "commands/skillshare-source",
     "commands/ttok",
-    "services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog",
-    "services/cursoruiviewservice-watchdog/cursoruiviewservice-watchdog-test",
-    "services/macos-maxfiles/macos-maxfiles",
-    "services/macos-maxfiles/macos-maxfiles-test",
-    "services/macos-net-tuning/macos-net-tuning",
-    "services/macos-net-tuning/macos-net-tuning-test",
 ]
 preview = true
 target-version = "py315"
@@ -59,7 +52,6 @@ target-version = "py315"
 "commands/skillshare-source" = "py311"
 "commands/ttok" = "py311"
 "reference/**" = "py39"
-"services/**" = "py311"
 
 [tool.ruff.lint]
 # Families that find bugs, enforce one idiom, or modernize code. Not selected:
