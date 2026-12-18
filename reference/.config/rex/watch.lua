@@ -204,7 +204,7 @@ local function send_brrr(title, subtitle, message, thread, level)
     subtitle,
     "--message",
     message,
-    "--thread",
+    "--thread-suffix",
     thread,
     "--level",
     level or "alert",

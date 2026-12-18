@@ -469,7 +469,8 @@ run_watch_case("child_blocked", function(ctx)
   for i = 2, #argv, 2 do opts[argv[i]] = argv[i + 1] end
   assert(argv[1] == brrr_bin, "unexpected sender: " .. tostring(argv[1]))
   assert(opts["--source"] == "rex", "missing --source rex")
-  assert(opts["--thread"] == "b1", "unexpected --thread: " .. tostring(opts["--thread"]))
+  assert(opts["--thread-suffix"] == "b1", "unexpected --thread-suffix: " .. tostring(opts["--thread-suffix"]))
+  assert(opts["--thread"] == nil, "brrr-send has no --thread option")
   assert(opts["--host"] == nil and opts["--thread-id"] == nil, "legacy host/thread-id flags")
   local title = opts["--title"] or ""
   assert(title:sub(1, 3) == "Rex" and title:find("等待权限审批", 1, true), "unexpected title: " .. title)
