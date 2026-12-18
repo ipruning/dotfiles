@@ -29,6 +29,7 @@ On the host side, live means the file at its `$HOME` location. The repository ro
 - Use `ruamel.yaml` for YAML reads and writes. Keep persistent Python lint and type policy in Ruff or ty.
 - Never commit secrets. Track templates (`*.tpl.*`); keep materialized `*private*` files ignored. `mise run secrets` scans every tracked working-tree file via `gitleaks dir` in an isolated temp copy.
 - Run `mise run verify` before finishing changes to scripts, tests, shell files, mappings, TOML, Markdown, workflows, or commands.
+- In a fresh worktree run `mise exec -- uv sync --locked` first; otherwise `verify` fails with `pytest: command not found`.
 
 ## Commands
 
