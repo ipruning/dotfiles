@@ -123,20 +123,20 @@ url = "https://github.com/agavra/tuicr/releases/download/v0.30.0/tuicr-0.30.0-aa
 url_api = "https://api.github.com/repos/agavra/tuicr/releases/assets/782970848"
 
 [[tools."github:jihuanshe/linear"]]
-version = "0.0.1797034521-g76ed039"
+version = "0.0.1797664870-g804bfa9"
 backend = "github:jihuanshe/linear"
 specifiers = ["latest"]
 
 [tools."github:jihuanshe/linear"."platforms.linux-x64"]
-checksum = "sha256:bac44069196081a59f6f5b526432470e24eea8a008a83fc96dca06784b47ee9f"
-url = "https://github.com/jihuanshe/linear/releases/download/0.0.1797034521-g76ed039/linear-x86_64-unknown-linux-gnu.tar.xz"
-url_api = "https://api.github.com/repos/jihuanshe/linear/releases/assets/867882556"
+checksum = "sha256:954329ab1e7272a354716fb54112c0788b53746f36263b064b996d11f828e303"
+url = "https://github.com/jihuanshe/linear/releases/download/0.0.1797664870-g804bfa9/linear-x86_64-unknown-linux-gnu.tar.xz"
+url_api = "https://api.github.com/repos/jihuanshe/linear/releases/assets/904894838"
 provenance = "github-attestations"
 
 [tools."github:jihuanshe/linear"."platforms.macos-arm64"]
-checksum = "sha256:fe97769cd0e6b15d645ae70b0f0be4679f53c81c4377617efbc5756f16970837"
-url = "https://github.com/jihuanshe/linear/releases/download/0.0.1797034521-g76ed039/linear-aarch64-apple-darwin.tar.xz"
-url_api = "https://api.github.com/repos/jihuanshe/linear/releases/assets/867882497"
+checksum = "sha256:33be306663fce7c98cae89f8f93283c999bdd45eafab51825269d846ea8b382c"
+url = "https://github.com/jihuanshe/linear/releases/download/0.0.1797664870-g804bfa9/linear-aarch64-apple-darwin.tar.xz"
+url_api = "https://api.github.com/repos/jihuanshe/linear/releases/assets/904894743"
 provenance = "github-attestations"
 
 [[tools."github:larksuite/cli"]]
