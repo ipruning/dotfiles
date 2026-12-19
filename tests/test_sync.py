@@ -307,6 +307,10 @@ def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(
             "rex",
             '#!/bin/sh\nprintf \'%s\\n\' \'{"settings_incomplete":true,"diagnostics":[{"severity":"warning","source":"init.lua:1","message":"bad flag"}],"resume_rules_omitted":[{"name":"copilot","reason":"removed"},{"name":"claude","reason":"mistake"}]}\'\nexit 0\n',
         ),
+        (
+            "brew",
+            "#!/bin/sh\nprintf '%s\\n' 'Please note that these warnings are advisory' 'Warning: duplicate tap'\nexit 1\n",
+        ),
     ):
         exe = fake_bin / name
         exe.write_text(body)
@@ -335,6 +339,7 @@ def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(
     assert "does not include ~/.private.gitconfig" in joined
     assert "optional.starship" in joined
     assert "ERROR mise.doctor" in joined
+    assert "WARN brew.doctor: Warning: duplicate tap" in joined
     assert "mise.audit" not in joined
     assert "uv.audit" not in joined
     assert "ERROR rex.config: init.lua stopped before completing" in joined

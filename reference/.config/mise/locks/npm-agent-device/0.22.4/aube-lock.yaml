@@ -9,13 +9,13 @@ importers:
   .:
     dependencies:
       agent-device:
-        specifier: 0.21.46
-        version: 0.21.46
+        specifier: 0.22.4
+        version: 0.22.4
 
 packages:
 
-  agent-device@0.21.46:
-    resolution: {integrity: sha512-smV9SO9btNoHIilCQmCd2i63ie01OeF6li87z8+pw4wzLMKdqGEpWphIKAtHLn3gTUHUocjgrHSrlgDu4vQOZQ==}
+  agent-device@0.22.4:
+    resolution: {integrity: sha512-TL5XZPUqoVAQRAcOoMXaGPFPrImNVVlPtx69BaOBUs/YU5lCDCqDkCA48apMUYRK4671E7ylA7JVQqzg3U3b/w==}
     engines: {node: '>=22.12'}
     hasBin: true
     peerDependencies:
@@ -26,4 +26,4 @@ packages:
 
 snapshots:
 
-  agent-device@0.21.46: {}
+  agent-device@0.22.4: {}

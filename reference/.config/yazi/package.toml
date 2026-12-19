@@ -1,27 +1,27 @@
 [[plugin.deps]]
 use = "yazi-rs/plugins:smart-enter"
-rev = "bebf713"
+rev = "67cefda"
 hash = "187cc58ba7ac3befd49c342129e6f1b6"
 
 [[plugin.deps]]
 use = "yazi-rs/plugins:toggle-pane"
-rev = "bebf713"
+rev = "67cefda"
 hash = "5b2fbef7d1513ce38ff72623a071a5e"
 
 [[plugin.deps]]
 use = "yazi-rs/plugins:mount"
-rev = "bebf713"
+rev = "67cefda"
 hash = "87c6735e90fec4b6d8aca02451dde8a6"
 
 [[plugin.deps]]
 use = "yazi-rs/plugins:diff"
-rev = "bebf713"
+rev = "67cefda"
 hash = "14558d2829c0aa05e99c57de8f74d199"
 
 [[plugin.deps]]
 use = "Rolv-Apneseth/starship"
-rev = "ea92cf4"
-hash = "9776f378459072b6c2875eae5addc49d"
+rev = "db3526e"
+hash = "31bd1e023226858a6dbb683b54eff1ba"
 
 [[plugin.deps]]
 use = "aresler/path-from-root"
@@ -30,25 +30,25 @@ hash = "f3375d21ceb5f49d2d50ad199262006a"
 
 [[plugin.deps]]
 use = "yazi-rs/plugins:vcs-files"
-rev = "bebf713"
+rev = "67cefda"
 hash = "4f2a05edce73aef2bceb2ee2c134c8f2"
 
 [[plugin.deps]]
 use = "yazi-rs/plugins:full-border"
-rev = "bebf713"
+rev = "67cefda"
 hash = "17ebde15c4349f90aedbc45984b98db2"
 
 [[plugin.deps]]
 use = "yazi-rs/plugins:git"
-rev = "bebf713"
+rev = "67cefda"
 hash = "347cc6b190eb0c2fd60513cc7ae37412"
 
 [[flavor.deps]]
 use = "yazi-rs/flavors:catppuccin-mocha"
-rev = "38c08d8"
+rev = "4c8d706"
 hash = "57d33c9c6107017bf8afc8df186356c5"
 
 [[flavor.deps]]
 use = "yazi-rs/flavors:catppuccin-latte"
-rev = "38c08d8"
+rev = "4c8d706"
 hash = "f4044a93fcd86ac34f170f9f69d40a2"

@@ -9,7 +9,6 @@
 # [tool.uv]
 # exclude-newer = "3 days"
 # ///
-# TODO(cleanup): trigger=fact:skillshare provides a config-set command; action=drop the ruamel-yaml dependency and write config through skillshare itself
 # ruamel.yaml is only needed because _set_source() must rewrite config.yaml directly.
 """Skillshare source switcher — manage multiple skillshare source directories."""
 

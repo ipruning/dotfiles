@@ -489,8 +489,12 @@ def _run_external_doctor(name: str, cmd: tuple[str, ...]) -> list[Issue]:
         return [("ERROR", f"{name}: failed ({error})")]
     if r.returncode != 0:
         detail = (r.stderr or r.stdout).strip().splitlines()
-        first = detail[0] if detail else f"exited {r.returncode}"
-        return [("ERROR", f"{name}: {first}")]
+        warning = next((line for line in detail if line.startswith("Warning:")), None)
+        first = warning or (detail[0] if detail else f"exited {r.returncode}")
+        # Homebrew uses a non-zero status for advisory `brew doctor` findings.
+        # Keep those visible without making the whole read-only doctor fail.
+        level = "WARN" if name == "brew.doctor" and warning else "ERROR"
+        return [(level, f"{name}: {first}")]
     return []
 
 
@@ -499,7 +503,7 @@ def _run_tasks(tasks: list[tuple[str, Callable[[], list[Issue]]]]) -> list[Issue
         name, fn = item
         try:
             return fn()
-        except Exception as error:  # ruff: ignore[blind-except] — isolate concurrent health checks
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] — isolate concurrent health checks
             return [("ERROR", f"{name}: unexpected error ({error})")]
 
     issues: list[Issue] = []
