@@ -10,10 +10,7 @@ persistent-workspaces = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
 
 start-at-login = true
 
-# TODO: When `aerospace list-apps` reports a stable bundle ID for a running
-# MDPro3, replace this title-only predicate; titles may initialize too late.
 on-window-detected = [
-    { if = 'test "%{window-title}" ~= "MDPro3"', run = "layout floating" },
     { if = "test %{app-bundle-id} = com.apple.audio.AudioMIDISetup", run = "layout floating" },
     { if = "test %{app-bundle-id} = com.apple.ScreenSharing", run = "layout floating" },
     { if = "test %{app-bundle-id} = org.pqrs.Karabiner-Elements.Settings", run = "layout floating" },
