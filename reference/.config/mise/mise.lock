@@ -368,8 +368,8 @@ specifiers = ["latest"]
 allow_low_downloads = "true"
 
 [[tools."npm:agent-device"]]
-version = "0.22.4"
-aube = { path = "locks/npm-agent-device/0.22.4", digest = "sha256:18c6144ee37692bcca03f9e821cef91f41a6acd95b4fedb0f20238a711ffd74f" }
+version = "0.22.5"
+aube = { path = "locks/npm-agent-device/0.22.5", digest = "sha256:37a710dd024ce1ccc0950fdc3f562dd84f6705d7efc010a53993aaa6579de4c2" }
 backend = "npm:agent-device"
 specifiers = ["latest"]
 
@@ -378,7 +378,7 @@ repository = "github.com/callstack/agent-device"
 
 [[tools."npm:cf"]]
 version = "1.1.0"
-aube = { path = "locks/npm-cf/1.1.0", digest = "sha256:c4bb3113a8dcca0ffae2f56ce7610b44e01d9771c000bb3627aaab61367c8595" }
+aube = { path = "locks/npm-cf/1.1.0", digest = "sha256:49dd4acca432fddf3312256c99e3669367db914cbc9bfa373aab53743eaa33e9" }
 backend = "npm:cf"
 specifiers = ["latest"]
 
