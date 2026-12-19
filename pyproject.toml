@@ -38,6 +38,7 @@ extend-include = [
     "commands/ports",
     "commands/scratch",
     "commands/skillshare-source",
+    "commands/ssh-hosts",
     "commands/ttok",
 ]
 preview = true
@@ -50,6 +51,7 @@ target-version = "py315"
 "commands/ports" = "py39"
 "commands/scratch" = "py39"
 "commands/skillshare-source" = "py311"
+"commands/ssh-hosts" = "py39"
 "commands/ttok" = "py311"
 "reference/**" = "py39"
 

@@ -1,13 +1,13 @@
 [metadata]
 name = "hosts"
 description = "List SSH hosts from config"
-requirements = ["awk", "ssh"]
+requirements = ["ssh-hosts", "ssh"]
 
 [source]
-command = "awk '/^[[:space:]]*Host[[:space:]]+/ { for (i = 2; i <= NF; i++) if ($i !~ /[!*?]/ && !seen[$i]++) print $i }' ~/.ssh/config"
+command = "ssh-hosts"
 
 [preview]
-command = "ssh -G -- '{replace:s/'/'\"'\"'/g}' 2>/dev/null | awk '$1 ~ /^(hostname|user|port|proxyjump|identityagent|identityfile|identitiesonly)$/ { print }'"
+command = "ssh -G -- '{replace:s/'/'\"'\"'/g}' 2>/dev/null | awk '$1 ~ /^(hostname|user|port|proxyjump|identityagent|identityfile|identitiesonly)$/'"
 
 [keybindings]
 enter = "actions:connect"

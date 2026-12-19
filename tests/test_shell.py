@@ -376,7 +376,7 @@ def test_bash_init_non_interactive_path_and_interactive_startup(tmp_path: Path) 
     assert "OUT=EMPTY" in r2.stdout
 
 
-def test_television_triggers_and_preview_quoting() -> None:
+def test_television_triggers_and_preview_quoting(tmp_path: Path) -> None:
     cfg = tomllib.loads(
         (REPO_ROOT / "reference/.config/television/config.toml").read_text()
     )
@@ -399,3 +399,26 @@ def test_television_triggers_and_preview_quoting() -> None:
             shlex.split(re.sub(r"\{[^}]+\}", "ENTRY", command))
             if "{" in command:
                 assert quote_transform in command, path
+
+    hosts_preview = tomllib.loads((cable_dir / "hosts.toml").read_text())["preview"][
+        "command"
+    ]
+    assert hosts_preview.count("{") == 1
+
+    hosts_source = tomllib.loads((cable_dir / "hosts.toml").read_text())["source"][
+        "command"
+    ]
+    assert hosts_source == "ssh-hosts"
+    home = tmp_path / "ssh-home"
+    ssh_dir = home / ".ssh"
+    (ssh_dir / "conf.d").mkdir(parents=True)
+    (ssh_dir / "config").write_text("Include conf.d/*.conf\n")
+    (ssh_dir / "conf.d/included.conf").write_text("Host included-host 192.0.2.10\n")
+    result = subprocess.run(
+        [str(REPO_ROOT / "commands/ssh-hosts")],
+        env={"HOME": str(home), "PATH": os.environ["PATH"]},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.splitlines() == ["included-host", "192.0.2.10"]

@@ -1,0 +1,77 @@
+#!/usr/bin/python3
+"""Print concrete SSH hosts from config files and Include patterns."""
+
+from __future__ import annotations
+
+import os
+import shlex
+import sys
+from pathlib import Path
+
+
+def _include_paths(pattern: str, ssh_dir: Path) -> list[Path]:
+    include = Path(os.path.expandvars(pattern)).expanduser()
+    if not include.is_absolute():
+        include = ssh_dir / include
+    root = Path(include.anchor)
+    relative = include.relative_to(root)
+    return sorted(root.glob(str(relative)))
+
+
+def _scan_config(
+    path: Path,
+    ssh_dir: Path,
+    hosts: list[str],
+    seen_hosts: set[str],
+    scanned: set[Path],
+) -> None:
+    path = path.expanduser()
+    if path in scanned or not path.is_file():
+        return
+    scanned.add(path)
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return
+
+    for line in lines:
+        try:
+            fields = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        if not fields:
+            continue
+        directive = fields[0].lower()
+        if directive == "host":
+            for host in fields[1:]:
+                if (
+                    host
+                    and not any(marker in host for marker in "!*?")
+                    and host not in seen_hosts
+                ):
+                    seen_hosts.add(host)
+                    hosts.append(host)
+        elif directive == "include":
+            for pattern in fields[1:]:
+                for included in _include_paths(pattern, ssh_dir):
+                    _scan_config(included, ssh_dir, hosts, seen_hosts, scanned)
+
+
+def main(argv: list[str]) -> int:
+    if argv in (["-h"], ["--help"]):
+        print("Usage: ssh-hosts [config]")
+        return 0
+    if len(argv) > 1:
+        print("ssh-hosts: expected zero or one config path", file=sys.stderr)
+        return 2
+
+    ssh_dir = Path.home() / ".ssh"
+    config = Path(argv[0]).expanduser() if argv else ssh_dir / "config"
+    hosts: list[str] = []
+    _scan_config(config, ssh_dir, hosts, set(), set())
+    sys.stdout.write("".join(f"{host}\n" for host in hosts))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -64,6 +64,23 @@ mise_path = "/usr/bin/mise"
 - `secrets` scans every tracked working-tree file via `gitleaks dir` in an isolated temp directory; GitHub Actions also scans the PR/push commit range with `gitleaks git`.
 - `shell` runs `bash -n`, `sh -n`, and ShellCheck on Bash/POSIX shell files, and `zsh -n` where zsh is installed.
 
+### Television TUI acceptance
+
+Cable changes need an interactive Rex check because shell syntax checks cannot catch Television template rendering failures. Use an isolated session and exercise the same trigger a user types, then inspect both the terminal capture and the rendered app screen.
+
+```bash
+created=$(rex new tv-cable-e2e -c "$HOME" --window terminal --interactive --json -- zsh -i)
+session=$(printf '%s' "$created" | jq -er '.session_id')
+block=$(printf '%s' "$created" | jq -er '.initial_windows[0].block_ids[0]')
+rex send -s "$session" -b "$block" 'ssh '
+rex send-key -s "$session" -b "$block" ctrl+t
+rex capture -s "$session" -b "$block" --trim --unwrap
+rex -C macbook do session.select session_id="$session"
+screencapture -x .amp/in/artifacts/tv-cable-e2e.png
+```
+
+Check that the expected channel opens, candidates from included SSH files appear, the preview renders host details, and the action reaches the expected shell or remote prompt. Inspect the screenshot with the media viewer, run `mise run verify`, then close the isolated session with `rex kill "$session"`.
+
 ## Configuration drift
 
 `diff` compares paths under `reference/` with their `$HOME` counterparts using `manifest.toml`. It reports locations and file kinds and compares the bytes of matching regular files. Drift exits 0; an incomplete inspection exits non-zero. On Linux, `diff` selects `linux_lite = true` entries by default; pass `--all` to audit every stored reference.

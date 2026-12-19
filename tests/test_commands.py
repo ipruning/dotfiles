@@ -39,7 +39,7 @@ def test_stdlib_python_commands_parse_py39_and_help() -> None:
                 text=True,
             )
             assert r.returncode == 0, f"{entry.name}: {r.stderr}"
-    assert set(found) == {"autocorrect-text", "pmt", "ports", "scratch"}
+    assert set(found) == {"autocorrect-text", "pmt", "ports", "scratch", "ssh-hosts"}
 
 
 def test_autocorrect_text_batches_paragraphs_and_converts_quotes(
@@ -231,6 +231,41 @@ def test_ports_scratch_clipboard_and_opener(tmp_path: Path) -> None:
     )
     assert r_paste.returncode == 0
     assert r_paste.stdout == "copied"
+
+
+def test_ssh_hosts_reads_recursive_include_patterns(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    ssh_dir = home / ".ssh"
+    include_dir = ssh_dir / "conf.d"
+    include_dir.mkdir(parents=True)
+    (ssh_dir / "config").write_text(
+        "Include conf.d/*.conf conf.d/missing-?.conf\n"
+        "Host root-host *\n"
+        "Include conf.d/nested.conf\n"
+    )
+    (include_dir / "10-first.conf").write_text(
+        "Host first-host 192.0.2.10\nInclude conf.d/nested/*.conf\n"
+    )
+    (include_dir / "20-second.conf").write_text("Host second-host first-host\n")
+    nested_dir = include_dir / "nested"
+    nested_dir.mkdir()
+    (nested_dir / "30-third.conf").write_text("Host third-host\n")
+
+    result = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "commands/ssh-hosts")],
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "first-host",
+        "192.0.2.10",
+        "third-host",
+        "second-host",
+        "root-host",
+    ]
 
 
 def test_rex_osc7501_wrap_missing_command_and_directed_sigint(tmp_path: Path) -> None:

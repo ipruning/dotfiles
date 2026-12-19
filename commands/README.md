@@ -22,4 +22,5 @@ require no provisioning. Commands with third-party dependencies use
 | [ports](ports) | List listening sockets once | Linux ss or macOS lsof; viddy only for explicit `--watch` | Read-only snapshot by default; `--watch` is interactive |
 | [scratch](scratch) | Edit a retained temporary file | VISUAL/EDITOR or cursor/code/nvim/vim/vi | Write temporary file; interactive editor |
 | [skillshare-source](skillshare-source) | Inspect/register/switch Skillshare sources and export descriptions | typer, rich, ruamel.yaml; skillshare for active-source queries | Reads config/skills; add/rm/switch/exec update config |
+| [ssh-hosts](ssh-hosts) | Print concrete SSH hosts from config files and Include patterns | Python standard library | Read SSH config; write stdout |
 | [ttok](ttok) | Count o200k_base tokens in text/files | tiktoken | Read files/stdin; stdout; first tokenization may cache encoding |
