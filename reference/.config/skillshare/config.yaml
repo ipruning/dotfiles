@@ -32,14 +32,6 @@ extras:
   - path: ~/.gemini/config
     mode: symlink
 
-- name: amp-local
-  source: ~/Developer/ipruning/ops/skills/extras/src
-  file: personal.local.md
-  targets:
-  - path: ~/.config/amp
-    mode: symlink
-    as: AGENTS.md
-
 ignore:
 - '**/.DS_Store'
 - '**/.git/**'
