@@ -1,7 +1,6 @@
 """Focused behavioral tests for surviving commands/ scripts and Rex OSC wrapper."""
 
 import ast
-import json
 import os
 import re
 import subprocess
@@ -103,62 +102,6 @@ def test_pmt_wraps_stdin_and_fails_on_missing_file(tmp_path: Path) -> None:
             text=True,
         )
         assert r_bad.returncode == 1
-
-
-def test_skillshare_source_version_descriptions_and_doctor_without_cli(
-    tmp_path: Path,
-) -> None:
-    cmd = [sys.executable, str(REPO_ROOT / "commands/skillshare-source")]
-    r_ver = subprocess.run(
-        [*cmd, "--version"], check=False, capture_output=True, text=True
-    )
-    assert r_ver.returncode == 0
-    assert r_ver.stdout.strip()
-
-    home = tmp_path / "home"
-    skills = home / "skills"
-    nested = skills / "group/demo-skill"
-    nested.mkdir(parents=True)
-    (nested / "SKILL.md").write_text(
-        "---\nname: demo-skill\ndescription: Demo desc\n---\n"
-    )
-    (home / ".config/skillshare").mkdir(parents=True)
-    (home / ".config/skillshare/config.yaml").write_text(
-        f"sources:\n  skills: {skills}\ntargets:\n  universal:\n    path: {home / '.agents/skills'}\n",
-    )
-    (home / ".config/skillshare/sources.json").write_text(
-        json.dumps({"demo": str(skills)}),
-    )
-
-    env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
-    r_doc = subprocess.run(
-        [*cmd, "doctor", "--json"],
-        env=env,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    # Missing skillshare CLI reports ok=false cleanly (exit 1, no crash) and still counts skills.
-    assert r_doc.returncode == 1, r_doc.stderr
-    data = json.loads(r_doc.stdout)
-    assert data["sources"][0]["skill_count"] == 1
-    assert any(
-        check["label"] == "skillshare" and check["ok"] is False
-        for check in data["checks"]
-    )
-
-    # Missing universal target path fails descriptions cleanly.
-    (home / ".config/skillshare/config.yaml").write_text(
-        f"sources:\n  skills: {skills}\n"
-    )
-    r_desc = subprocess.run(
-        [*cmd, "descriptions"],
-        env=env,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert r_desc.returncode != 0
 
 
 def test_ttok_counts_stdin_tokens() -> None:
@@ -339,7 +282,7 @@ def test_pep723_scripts_match_uv_lock_and_python_targets() -> None:
             assert locked.get(norm) == version.strip(), (
                 f"{entry.name}: {norm}=={version.strip()} != uv.lock {locked.get(norm)}"
             )
-    assert pep723_found == {"get-transcript", "skillshare-source", "ttok"}
+    assert pep723_found == {"get-transcript", "ttok"}
 
     for ref_py in sorted((REPO_ROOT / "reference").rglob("*.py")):
         ast.parse(ref_py.read_text(), filename=str(ref_py), feature_version=(3, 9))

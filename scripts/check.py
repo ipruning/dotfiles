@@ -12,6 +12,7 @@ import sys
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
@@ -162,24 +163,22 @@ def _check_mise(home: Path) -> list[Issue]:
     return []
 
 
-def _read_skillshare_skills_dir(home: Path) -> tuple[Path | None, list[Issue]]:
-    cfg = xdg_config_home(home) / "skillshare/config.yaml"
+def _read_skillshare_config(cfg: Path) -> tuple[dict[str, object] | None, list[Issue]]:
     if not cfg.is_file():
         return None, []
     try:
         data = YAML(typ="safe").load(cfg.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, YAMLError) as error:
-        return None, [("WARN", f"skillshare: invalid YAML in {cfg} ({error})")]
+    except OSError, UnicodeError, YAMLError:
+        return None, [("WARN", f"skillshare: invalid YAML in {cfg}")]
     if not isinstance(data, dict):
         return None, [("WARN", f"skillshare: invalid config structure in {cfg}")]
-    src = (
-        (data.get("sources") or {}).get("skills")
-        if isinstance(data.get("sources"), dict)
-        else data.get("source")
-    )
-    if isinstance(src, str) and src:
-        return expand_home(src, home), []
-    return None, []
+    return cast(dict[str, object], data), []
+
+
+def _skillshare_skills_dir(data: dict[str, object], home: Path) -> Path | None:
+    sources = data.get("sources")
+    src = sources.get("skills") if isinstance(sources, dict) else data.get("source")
+    return expand_home(src, home) if isinstance(src, str) and src else None
 
 
 def _check_mise_gh_token_guards(repo_root: Path, home: Path) -> list[Issue]:
@@ -191,7 +190,8 @@ def _check_mise_gh_token_guards(repo_root: Path, home: Path) -> list[Issue]:
         home / "Developer/jihuanshe/mise.toml",
         home / "Developer/jihuanshe/mise.local.toml",
     ]
-    skills_dir, _ = _read_skillshare_skills_dir(home)
+    data, _ = _read_skillshare_config(xdg_config_home(home) / "skillshare/config.yaml")
+    skills_dir = _skillshare_skills_dir(data or {}, home)
     if skills_dir is not None:
         candidates.extend((skills_dir / "mise.toml", skills_dir / "mise.local.toml"))
     skills_dir = skills_dir or xdg_config_home(home) / "skillshare/skills"
@@ -310,12 +310,32 @@ def _check_dangling_repo_links(
 
 
 def _check_skillshare(home: Path) -> list[Issue]:
-    skills_dir, issues = _read_skillshare_skills_dir(home)
-    if issues:
+    cfg = xdg_config_home(home) / "skillshare/config.yaml"
+    data, issues = _read_skillshare_config(cfg)
+    ops, warnings = _read_skillshare_config(cfg.with_name("ops-sync.yaml"))
+    issues.extend(warnings)
+    if data is None:
+        if ops is not None and not issues:
+            issues.append(("WARN", f"skillshare: missing {cfg} for ops-sync.yaml"))
         return issues
+    skills_dir = _skillshare_skills_dir(data, home)
     if skills_dir is not None and not skills_dir.is_dir():
-        return [("WARN", f"skillshare: active source missing ({skills_dir})")]
-    return []
+        issues.append(("WARN", f"skillshare: active source missing ({skills_dir})"))
+    if ops is not None:
+        # Ops syncs a separate source tree; compare destinations, not source paths.
+        for config in (data, ops):
+            extras = config.get("extras")
+            if isinstance(extras, list):
+                for extra in extras:
+                    if isinstance(extra, dict):
+                        extra.pop("source", None)
+        for key in ("mode", "targets", "extras", "ignore"):
+            if data.get(key) != ops.get(key):
+                issues.append((
+                    "WARN",
+                    f"skillshare: ops-sync.yaml differs from {cfg} ({key})",
+                ))
+    return issues
 
 
 def _check_rex_config(home: Path, rex_exe: str) -> list[Issue]:

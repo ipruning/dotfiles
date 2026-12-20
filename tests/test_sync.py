@@ -450,6 +450,42 @@ def test_run_check_warns_on_unguarded_mise_gh_token(tmp_path: Path) -> None:
     assert all(sentinel_secret not in msg for _, msg in issues)
 
 
+def test_skillshare_ops_sync_mapping_drift(tmp_path: Path) -> None:
+    repo = _make_mini_repo(tmp_path)
+    home = tmp_path / "home"
+    cfg = home / ".config/skillshare/config.yaml"
+    cfg.parent.mkdir(parents=True)
+    (home / "skills").mkdir()
+    default = """\
+sources: {skills: ~/skills, extras: ~/skills/extras}
+targets: {universal: {skills: {path: ~/.agents/skills}}}
+extras:
+- name: agents
+  source: ~/skills/extras/shared
+  file: AGENTS.md
+  targets: [{path: ~/.claude, mode: symlink, as: CLAUDE.md}]
+"""
+    cfg.write_text(default)
+    ops = cfg.with_name("ops-sync.yaml")
+
+    def skillshare_issues() -> list[tuple[str, str]]:
+        _, issues = run_check(repo, home, executable_finder=lambda _: None)
+        return [(level, msg) for level, msg in issues if msg.startswith("skillshare:")]
+
+    assert not skillshare_issues()
+    copy = default.replace("~/skills", "~/ops-copy")
+    ops.write_text(copy)
+    assert not skillshare_issues()
+    stale = copy.replace("universal", "other").replace("CLAUDE.md", "private.md")
+    ops.write_text(stale)
+    assert skillshare_issues() == [
+        ("WARN", f"skillshare: ops-sync.yaml differs from {cfg} ({key})")
+        for key in ("targets", "extras")
+    ]
+    assert ops.read_text() == stale
+    assert cfg.read_text() == default
+
+
 def test_run_check_isolates_task_failures_and_bad_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
