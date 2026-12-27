@@ -526,6 +526,7 @@ do
             ports = {
               { protocol = "tcp", port = 8080, address = "127.0.0.1", pid = 10 },
               { protocol = "tcp", port = 8080, address = "::1", pid = 11 },
+              { protocol = "tcp", port = 8080, address = "[::1]", pid = 12 },
             },
             processes = {
               { pid = 10, name = "api-v4" },
@@ -540,6 +541,7 @@ do
   assert(loadfile(actions_path))()
   local res = actions.open_port.run({ session_id = "s1" })
   assert(#picked_items == 2, "expected 2 address+port choices, got " .. tostring(#picked_items))
+  assert(picked_items[2].title:find("api-v6", 1, true), "first matching listener must win")
   assert(started[1][2] == "http://[::1]:8080", "unexpected url: " .. tostring(started[1][2]))
   assert(res.address == "::1" and res.port == 8080)
 end

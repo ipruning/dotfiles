@@ -715,6 +715,18 @@ rex.action({
   end,
 })
 
+local function each_terminal(view, visit)
+  for _, win in ipairs(view.windows or {}) do
+    for _, layer in ipairs(win.layers or {}) do
+      for _, blk in ipairs(layer.blocks or {}) do
+        if blk.creator_name == TERMINAL then
+          visit(blk)
+        end
+      end
+    end
+  end
+end
+
 rex.action({
   name = "label_from_cwd",
   title = "Pane: Label All From Directory",
@@ -727,23 +739,14 @@ rex.action({
       error(err or "failed to read session view", 0)
     end
     local updated = 0
-    for _, win in ipairs(view.windows or {}) do
-      for _, layer in ipairs(win.layers or {}) do
-        for _, blk in ipairs(layer.blocks or {}) do
-          if blk.creator_name == TERMINAL then
-            local cwd, app = resolve_block_info(blk.block_id)
-            local label = format_pane_label(cwd, app)
-            if label and label ~= blk.label then
-              rex.session.set_block_label({
-                block_id = blk.block_id,
-                label = label,
-              })
-              updated = updated + 1
-            end
-          end
-        end
+    each_terminal(view, function(blk)
+      local cwd, app = resolve_block_info(blk.block_id)
+      local label = format_pane_label(cwd, app)
+      if label and label ~= blk.label then
+        rex.session.set_block_label({ block_id = blk.block_id, label = label })
+        updated = updated + 1
       end
-    end
+    end)
     return { updated = updated }
   end,
 })
@@ -853,48 +856,40 @@ rex.action({
 
     local items = {}
     local by_id = {}
-    local seen = {}
 
-    for _, win in ipairs(view.windows or {}) do
-      for _, layer in ipairs(win.layers or {}) do
-        for _, blk in ipairs(layer.blocks or {}) do
-          if blk.creator_name == TERMINAL then
-            local res = rex.block.call(TERMINAL, "ports", { block_id = blk.block_id })
-            if res and type(res.ports) == "table" then
-              local proc_by_pid = {}
-              for _, p in ipairs(res.processes or {}) do
-                if p.pid then
-                  proc_by_pid[p.pid] = p
-                end
-              end
-              for _, entry in ipairs(res.ports) do
-                if entry.protocol == "tcp" and entry.port then
-                  local raw_addr = (type(entry.address) == "string" and entry.address ~= "") and entry.address
-                    or "127.0.0.1"
-                  local bare_addr = raw_addr:gsub("^%[", ""):gsub("%]$", "")
-                  local host_disp = bare_addr:find(":", 1, true) and ("[" .. bare_addr .. "]") or bare_addr
-                  local port_str = tostring(entry.port)
-                  local id = host_disp .. ":" .. port_str
-                  if not seen[id] then
-                    seen[id] = true
-                    local proc_name = process_label_for_port(proc_by_pid, entry.pid)
-                    local title = ":" .. port_str .. (proc_name and (" — " .. proc_name) or "")
-                    local pane_name = (blk.label and blk.label ~= "") and blk.label or "terminal"
-                    by_id[id] = { port = entry.port, address = bare_addr, block_id = blk.block_id }
-                    items[#items + 1] = {
-                      id = id,
-                      title = title,
-                      subtitle = id .. " · " .. pane_name,
-                      icon = "globe",
-                    }
-                  end
-                end
-              end
-            end
+    each_terminal(view, function(blk)
+      local res = rex.block.call(TERMINAL, "ports", { block_id = blk.block_id })
+      if not res or type(res.ports) ~= "table" then
+        return
+      end
+      local proc_by_pid = {}
+      for _, p in ipairs(res.processes or {}) do
+        if p.pid then
+          proc_by_pid[p.pid] = p
+        end
+      end
+      for _, entry in ipairs(res.ports) do
+        if entry.protocol == "tcp" and entry.port then
+          local raw_addr = (type(entry.address) == "string" and entry.address ~= "") and entry.address or "127.0.0.1"
+          local bare_addr = raw_addr:gsub("^%[", ""):gsub("%]$", "")
+          local host_disp = bare_addr:find(":", 1, true) and ("[" .. bare_addr .. "]") or bare_addr
+          local port_str = tostring(entry.port)
+          local id = host_disp .. ":" .. port_str
+          if not by_id[id] then
+            local proc_name = process_label_for_port(proc_by_pid, entry.pid)
+            local title = ":" .. port_str .. (proc_name and (" — " .. proc_name) or "")
+            local pane_name = (blk.label and blk.label ~= "") and blk.label or "terminal"
+            by_id[id] = { port = entry.port, address = bare_addr, block_id = blk.block_id }
+            items[#items + 1] = {
+              id = id,
+              title = title,
+              subtitle = id .. " · " .. pane_name,
+              icon = "globe",
+            }
           end
         end
       end
-    end
+    end)
 
     if #items == 0 then
       error("No listening TCP ports found in this session", 0)
@@ -931,7 +926,7 @@ rex.action({
         argv[#argv + 1] = ctx.session_id
       end
       local fwd_target
-      if bind_addr == "" or bind_addr == "0.0.0.0" or bind_addr == "*" or bind_addr == "127.0.0.1" then
+      if connect_host == "127.0.0.1" then
         fwd_target = tostring(target.port)
       else
         fwd_target = connect_host .. ":" .. tostring(target.port)
