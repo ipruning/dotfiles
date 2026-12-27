@@ -16,6 +16,7 @@ from .common import (
     mise_github_environment,
     mutation_allowed,
     parse_tool_declaration,
+    report_result,
     require_mutation_allowed,
     run_process_group,
     same_file,
@@ -226,10 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        rc, lines = run_mise_sync(REPO_ROOT, Path.home(), apply=args.apply)
-        for line in lines:
-            print(line, file=sys.stderr if line.startswith("ERROR") else sys.stdout)
-        return rc
+        return report_result(run_mise_sync(REPO_ROOT, Path.home(), apply=args.apply))
     except HostPolicyError as error:
         print(f"ERROR   {error}", file=sys.stderr)
         return 1

@@ -24,7 +24,12 @@ from scripts.sync import (
     load_manifest,
     restore_app,
 )
-from scripts.update import run_clean, run_update_host, run_upgrade_baseline
+from scripts.update import (
+    run_clean,
+    run_update_host,
+    run_upgrade_all,
+    run_upgrade_baseline,
+)
 
 
 def _make_mini_repo(root: Path) -> Path:
@@ -301,7 +306,7 @@ def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(
         ),
         (
             "uv",
-            '#!/bin/sh\nif [ "$1" = "audit" ]; then\n  printf \'%s\\n\' \'{"vulnerabilities":[{"name":"demo-pkg","version":"1.0.0","id":"GHSA-demo"}],"adverse_statuses":[]}\'\n  exit 1\nfi\nexit 0\n',
+            '#!/bin/sh\nif [ "$1" = "audit" ]; then\n  printf \'%s\\n\' \'{"vulnerabilities":[{"name":"demo-pkg","version":"1.0.0","id":"GHSA-demo"}],"adverse_statuses":[{"name":"retired","version":"2","status":"archived"}]}\'\n  exit 1\nfi\nexit 0\n',
         ),
         (
             "rex",
@@ -356,6 +361,7 @@ def test_check_catches_nested_dangling_links_git_perms_and_doctor_failures(
         in ajoined
     )
     assert "WARN uv.audit: demo-pkg@1.0.0 GHSA-demo" in ajoined
+    assert "WARN uv.audit: retired@2 (archived)" in ajoined
 
     # Non-zero `mise audit --json` with empty `vulnerabilities` must still warn.
     fail_mise = tmp_path / "fail_mise"
@@ -547,6 +553,7 @@ def test_host_policy_validation_and_audit_only_blocks_all_mutations(
         lambda: run_generate(repo, home, apply=True, network=False),
         lambda: run_mise_sync(repo, home, apply=True),
         lambda: run_update_host(repo, home, apply=True),
+        lambda: run_upgrade_all(repo, home, apply=True),
         lambda: run_upgrade_baseline(repo, home, apply=True),
         lambda: run_clean(home, apply=True),
         lambda: setup_linux_lite(repo, home, apply=True),

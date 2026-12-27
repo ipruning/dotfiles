@@ -16,6 +16,7 @@ from .common import (
     HostPolicyError,
     atomic_write_bytes,
     git_includes_private,
+    report_result,
     require_mutation_allowed,
 )
 
@@ -407,18 +408,16 @@ def main(argv: list[str] | None = None) -> int:
     home = Path.home()
     try:
         if args.command == "setup-linux-lite":
-            rc, lines = setup_linux_lite(REPO_ROOT, home, apply=args.apply)
+            result = setup_linux_lite(REPO_ROOT, home, apply=args.apply)
         elif args.command == "inventory":
-            rc, lines = snapshot_inventory(
+            result = snapshot_inventory(
                 REPO_ROOT, home, host=args.host, apply=args.apply
             )
         else:
-            rc, lines = rollout_hosts(
+            result = rollout_hosts(
                 REPO_ROOT, apply=args.apply, host_filter=tuple(args.host)
             )
-        for line in lines:
-            print(line, file=sys.stderr if line.startswith("ERROR") else sys.stdout)
-        return rc
+        return report_result(result)
     except (HostPolicyError, ValueError) as error:
         print(f"ERROR   {error}", file=sys.stderr)
         return 1

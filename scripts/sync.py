@@ -17,6 +17,7 @@ from pathlib import Path
 from .common import (
     REPO_ROOT,
     HostPolicyError,
+    report_result,
     require_mutation_allowed,
     validate_confined_parent,
     xdg_config_home,
@@ -510,15 +511,8 @@ def main(argv: list[str] | None = None) -> int:
                 extra = f" ({d.detail})" if d.detail else ""
                 print(f"{d.kind:14s} [{d.app}] {d.live}{extra}")
             return 1 if any(d.kind == "unreadable" for d in drifts) else 0
-        if args.command == "restore":
-            rc, lines = restore_app(REPO_ROOT, home, args.app, apply=args.apply)
-            for line in lines:
-                print(line, file=sys.stderr if line.startswith("ERROR") else sys.stdout)
-            return rc
-        rc, lines = adopt_app(REPO_ROOT, home, args.app, apply=args.apply)
-        for line in lines:
-            print(line, file=sys.stderr if line.startswith("ERROR") else sys.stdout)
-        return rc
+        action = restore_app if args.command == "restore" else adopt_app
+        return report_result(action(REPO_ROOT, home, args.app, apply=args.apply))
     except (HostPolicyError, ManifestError) as error:
         print(f"ERROR   {error}", file=sys.stderr)
         return 1

@@ -21,6 +21,7 @@ from .common import (
     load_host_policy,
     mise_github_environment,
     parse_tool_declaration,
+    report_result,
     require_mutation_allowed,
     run_process_group,
     same_file,
@@ -128,15 +129,15 @@ def resolve_native_step(
     return replace(step, command=(str(path), *step.command[1:])), None
 
 
-def _is_standalone_mise(home: Path, mise: str) -> bool:
-    policy = load_host_policy(home)
-    if policy.mise_path is not None:
-        return False
+def _mise_self_step(home: Path, mise: str) -> Step | None:
+    if load_host_policy(home).mise_path is not None:
+        return None
     target = Path(mise).resolve()
-    return not (
-        "Cellar" in target.parts
-        or any(target.is_relative_to(root) for root in MANAGER_ROOTS)
-    )
+    if "Cellar" in target.parts or any(
+        target.is_relative_to(root) for root in MANAGER_ROOTS
+    ):
+        return None
+    return Step("mise.self", "mise", (mise, "self-update", "--yes"), use_mise_env=True)
 
 
 def _verify_mise_declaration_matches(
@@ -224,21 +225,21 @@ def _run_step(step: Step, home: Path) -> int:
     if env is not None and step.env:
         env.update(dict(step.env))
     try:
-        if step.name == "sprite.version":
-            r = run_process_group(
-                step.command,
-                cwd=step.cwd or home,
-                env=env,
-                capture_output=True,
-                timeout_seconds=step.timeout,
-                stdin_text=step.stdin_text,
-            )
-            combined = f"{r.stdout}{r.stderr}"
+        sprite = step.name == "sprite.version"
+        r = run_process_group(
+            step.command,
+            cwd=step.cwd or home,
+            env=env,
+            capture_output=sprite,
+            timeout_seconds=step.timeout,
+            stdin_text=step.stdin_text,
+        )
+        if sprite:
             if r.stdout:
                 sys.stdout.write(r.stdout)
             if r.stderr:
                 sys.stderr.write(r.stderr)
-            if r.returncode != 0 and _needs_sprite_force(combined):
+            if r.returncode != 0 and _needs_sprite_force(r.stdout + r.stderr):
                 r = run_process_group(
                     (*step.command, "--force"),
                     cwd=step.cwd or home,
@@ -246,15 +247,6 @@ def _run_step(step: Step, home: Path) -> int:
                     capture_output=False,
                     timeout_seconds=step.timeout,
                 )
-        else:
-            r = run_process_group(
-                step.command,
-                cwd=step.cwd or home,
-                env=env,
-                capture_output=False,
-                timeout_seconds=step.timeout,
-                stdin_text=step.stdin_text,
-            )
         if r.returncode != 0:
             print(f"ERROR   {step.name}: exited {r.returncode}", file=sys.stderr)
         return r.returncode
@@ -299,16 +291,8 @@ def run_update_host(
 
     pre_failed = False
     if mise := canonical_mise_executable(home):
-        if not skip_mise_self and _is_standalone_mise(home, mise):
-            steps.append(
-                Step(
-                    "mise.self",
-                    "mise",
-                    (mise, "self-update", "--yes"),
-                    300,
-                    use_mise_env=True,
-                )
-            )
+        if not skip_mise_self and (self_step := _mise_self_step(home, mise)):
+            steps.append(self_step)
         conflict = _verify_mise_declaration_matches(repo_root, home, mise)
         if conflict:
             print(f"ERROR   mise ownership conflict: {conflict}", file=sys.stderr)
@@ -381,9 +365,7 @@ def run_update_host(
     for step in steps:
         if _run_step(step, home) != 0:
             failed = True
-    gen_rc, gen_lines = run_generate(repo_root, home, apply=True, network=False)
-    for line in gen_lines:
-        print(line, file=sys.stderr if line.startswith("ERROR") else sys.stdout)
+    gen_rc = report_result(run_generate(repo_root, home, apply=True, network=False))
     return 1 if (failed or gen_rc != 0) else 0
 
 
@@ -543,16 +525,8 @@ def run_upgrade_all(
     failed = False
 
     mise = canonical_mise_executable(home)
-    ran_mise_self = False
-    if mise and _is_standalone_mise(home, mise):
-        self_step = Step(
-            "mise.self",
-            "mise",
-            (mise, "self-update", "--yes"),
-            300,
-            use_mise_env=True,
-        )
-        ran_mise_self = True
+    self_step = _mise_self_step(home, mise) if mise else None
+    if self_step:
         if not apply:
             print(f"PLANNED {self_step.name}: {format_command(self_step.command)}")
         elif _run_step(self_step, home) != 0:
@@ -573,7 +547,7 @@ def run_upgrade_all(
         home,
         apply=apply,
         executable_finder=executable_finder,
-        skip_mise_self=ran_mise_self,
+        skip_mise_self=self_step is not None,
         skip_yazi=yazi_linked,
     )
     if host_rc != 0:

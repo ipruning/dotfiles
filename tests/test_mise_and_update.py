@@ -320,6 +320,33 @@ def test_update_host_continues_independent_steps_on_mise_conflict(
     assert not any("mise install" in c for c in ran)
 
 
+@pytest.mark.parametrize(
+    ("hint", "retry"),
+    [("not a tty: use --force", True), ("not a tty", False), ("use --force", False)],
+)
+def test_sprite_retries_only_on_noninteractive_force_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hint: str, retry: bool
+) -> None:
+    sprite = tmp_path / ".local/bin/sprite"
+    sprite.parent.mkdir(parents=True)
+    sprite.write_text(
+        '#!/bin/sh\necho "$*" >> calls\n[ "$2" = --force ] && exit 0\n'
+        f'echo "{hint}" >&2\nexit 1\n'
+    )
+    sprite.chmod(0o755)
+    monkeypatch.setattr(update, "run_generate", lambda *a, **kw: (0, []))
+    rc = run_update_host(
+        tmp_path,
+        tmp_path,
+        apply=True,
+        executable_finder=lambda tool: str(sprite) if tool == "sprite" else None,
+    )
+    assert rc == (0 if retry else 1)
+    assert (tmp_path / "calls").read_text().splitlines() == (
+        ["upgrade", "upgrade --force"] if retry else ["upgrade"]
+    )
+
+
 def test_rollout_hosts_preview_and_apply_summary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

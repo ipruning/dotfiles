@@ -12,7 +12,7 @@ import sys
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
@@ -398,108 +398,72 @@ def _check_rex_config(home: Path, rex_exe: str) -> list[Issue]:
     return issues
 
 
-def _check_mise_audit(repo_root: Path, mise_exe: str) -> list[Issue]:
-    """Query mise's built-in OSV vulnerability audit as non-blocking warnings."""
+def _audit_json(
+    repo_root: Path,
+    name: str,
+    cmd: tuple[str, ...],
+    describe: Callable[[dict[str, Any]], list[Issue]],
+) -> list[Issue]:
     try:
         r = subprocess.run(
-            (mise_exe, "audit", "--json"),
-            cwd=repo_root,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=30,
+            cmd, cwd=repo_root, check=False, capture_output=True, text=True, timeout=30
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        return [("WARN", f"mise.audit: probe failed ({error})")]
-    raw = r.stdout.strip()
-    if raw:
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            data = None
-        if isinstance(data, dict):
-            issues: list[Issue] = []
-            for vuln in data.get("vulnerabilities") or []:
-                if not isinstance(vuln, dict):
-                    continue
-                tool = str(vuln.get("tool") or "?")
-                version = str(vuln.get("version") or "?")
-                vid = str(vuln.get("id") or "?")
-                severity = str(vuln.get("severity") or "unknown")
-                fixed_raw = vuln.get("fixed")
-                fixed = (
-                    ",".join(str(v) for v in fixed_raw if v)
-                    if isinstance(fixed_raw, list) and fixed_raw
-                    else "none"
-                )
-                summary = str(vuln.get("summary") or "").strip()
-                detail = f": {summary}" if summary else ""
-                issues.append((
-                    "WARN",
-                    f"mise.audit: {tool}@{version} {vid} ({severity}, fixed={fixed}){detail}",
-                ))
-            if issues or r.returncode == 0:
-                return issues
+        return [("WARN", f"{name}: probe failed ({error})")]
+    try:
+        data = json.loads(r.stdout.strip())
+    except json.JSONDecodeError:
+        data = None
+    if isinstance(data, dict) and (issues := describe(data)):
+        return issues
     if r.returncode != 0:
         detail = (r.stderr or r.stdout).strip().splitlines()
         first = detail[0] if detail else f"exited {r.returncode}"
-        return [("WARN", f"mise.audit: {first}")]
+        return [("WARN", f"{name}: {first}")]
     return []
 
 
-def _check_uv_audit(repo_root: Path, uv_exe: str) -> list[Issue]:
-    """Query uv's experimental locked dependency audit as non-blocking warnings."""
-    try:
-        r = subprocess.run(
-            (
-                uv_exe,
-                "audit",
-                "--locked",
-                "--no-cache",
-                "--preview-features",
-                "audit-command",
-                "--preview-features",
-                "json-output",
-                "--output-format",
-                "json",
-            ),
-            cwd=repo_root,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=30,
+def _mise_findings(data: dict[str, Any]) -> list[Issue]:
+    issues: list[Issue] = []
+    for vuln in data.get("vulnerabilities") or []:
+        if not isinstance(vuln, dict):
+            continue
+        tool = str(vuln.get("tool") or "?")
+        version = str(vuln.get("version") or "?")
+        vid = str(vuln.get("id") or "?")
+        severity = str(vuln.get("severity") or "unknown")
+        fixed_raw = vuln.get("fixed")
+        fixed = (
+            ",".join(str(v) for v in fixed_raw if v)
+            if isinstance(fixed_raw, list) and fixed_raw
+            else "none"
         )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return [("WARN", f"uv.audit: probe failed ({error})")]
-    raw = r.stdout.strip()
-    if raw:
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            data = None
-        if isinstance(data, dict):
-            issues: list[Issue] = []
-            for vuln in data.get("vulnerabilities") or []:
-                if not isinstance(vuln, dict):
-                    continue
-                pkg = str(vuln.get("name") or vuln.get("package") or "?")
-                ver = str(vuln.get("version") or "?")
-                vid = str(vuln.get("id") or "?")
-                issues.append(("WARN", f"uv.audit: {pkg}@{ver} {vid}"))
-            for adv in data.get("adverse_statuses") or []:
-                if not isinstance(adv, dict):
-                    continue
-                pkg = str(adv.get("name") or adv.get("package") or "?")
-                ver = str(adv.get("version") or "?")
-                status = str(adv.get("status") or adv.get("reason") or "adverse")
-                issues.append(("WARN", f"uv.audit: {pkg}@{ver} ({status})"))
-            if issues or r.returncode == 0:
-                return issues
-    if r.returncode != 0:
-        detail = (r.stderr or r.stdout).strip().splitlines()
-        first = detail[0] if detail else f"exited {r.returncode}"
-        return [("WARN", f"uv.audit: {first}")]
-    return []
+        summary = str(vuln.get("summary") or "").strip()
+        detail = f": {summary}" if summary else ""
+        issues.append((
+            "WARN",
+            f"mise.audit: {tool}@{version} {vid} ({severity}, fixed={fixed}){detail}",
+        ))
+    return issues
+
+
+def _uv_findings(data: dict[str, Any]) -> list[Issue]:
+    issues: list[Issue] = []
+    for vuln in data.get("vulnerabilities") or []:
+        if not isinstance(vuln, dict):
+            continue
+        pkg = str(vuln.get("name") or vuln.get("package") or "?")
+        ver = str(vuln.get("version") or "?")
+        vid = str(vuln.get("id") or "?")
+        issues.append(("WARN", f"uv.audit: {pkg}@{ver} {vid}"))
+    for adv in data.get("adverse_statuses") or []:
+        if not isinstance(adv, dict):
+            continue
+        pkg = str(adv.get("name") or adv.get("package") or "?")
+        ver = str(adv.get("version") or "?")
+        status = str(adv.get("status") or adv.get("reason") or "adverse")
+        issues.append(("WARN", f"uv.audit: {pkg}@{ver} ({status})"))
+    return issues
 
 
 def _run_external_doctor(name: str, cmd: tuple[str, ...]) -> list[Issue]:
@@ -539,9 +503,29 @@ def run_audit(
     """Run non-blocking online vulnerability audits (`mise audit` and `uv audit`)."""
     tasks: list[tuple[str, Callable[[], list[Issue]]]] = []
     if mise_exe := executable_finder("mise"):
-        tasks.append(("mise.audit", lambda e=mise_exe: _check_mise_audit(repo_root, e)))
+        tasks.append((
+            "mise.audit",
+            lambda e=mise_exe: _audit_json(
+                repo_root, "mise.audit", (e, "audit", "--json"), _mise_findings
+            ),
+        ))
     if uv_exe := executable_finder("uv"):
-        tasks.append(("uv.audit", lambda e=uv_exe: _check_uv_audit(repo_root, e)))
+        args = (
+            uv_exe,
+            "audit",
+            "--locked",
+            "--no-cache",
+            "--preview-features",
+            "audit-command",
+            "--preview-features",
+            "json-output",
+            "--output-format",
+            "json",
+        )
+        tasks.append((
+            "uv.audit",
+            lambda: _audit_json(repo_root, "uv.audit", args, _uv_findings),
+        ))
     issues = _run_tasks(tasks) if tasks else []
     has_error = any(level == "ERROR" for level, _ in issues)
     return (1 if has_error else 0), issues

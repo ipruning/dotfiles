@@ -5,6 +5,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -353,6 +354,14 @@ def git_includes_private(gitconfig: Path, home: Path) -> tuple[bool, str | None]
         if candidate.resolve(strict=False) == want:
             return True, None
     return False, None
+
+
+def report_result(result: tuple[int, list[str]]) -> int:
+    """Emit a task's messages without inferring exit status from severity."""
+    rc, lines = result
+    for line in lines:
+        print(line, file=sys.stderr if line.startswith("ERROR") else sys.stdout)
+    return rc
 
 
 def format_command(command: Sequence[str]) -> str:

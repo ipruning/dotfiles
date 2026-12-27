@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 from .common import (
@@ -19,6 +20,7 @@ from .common import (
     HostPolicyError,
     atomic_write_bytes,
     canonical_mise_executable,
+    report_result,
     require_mutation_allowed,
     run_process_group,
 )
@@ -37,53 +39,36 @@ class GenerateSpec:
     url: str | None = None
 
 
-FUNCTION_SPECS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
-    ("function.starship", "starship", ("starship", "init", "zsh"), "_starship.zsh"),
-    (
-        "function.atuin",
-        "atuin",
-        ("atuin", "init", "zsh", "--disable-up-arrow"),
-        "_atuin.zsh",
-    ),
-    (
-        "function.zoxide",
-        "zoxide",
-        ("zoxide", "init", "zsh", "--cmd", "j"),
-        "_zoxide.zsh",
-    ),
-    ("function.tv", "tv", ("tv", "init", "zsh"), "_tv.zsh"),
-    ("function.try-rs", "try-rs", ("try-rs", "--setup-stdout", "zsh"), "_try-rs.zsh"),
+FUNCTION_SPECS: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    ("function.starship", ("starship", "init", "zsh"), "_starship.zsh"),
+    ("function.atuin", ("atuin", "init", "zsh", "--disable-up-arrow"), "_atuin.zsh"),
+    ("function.zoxide", ("zoxide", "init", "zsh", "--cmd", "j"), "_zoxide.zsh"),
+    ("function.tv", ("tv", "init", "zsh"), "_tv.zsh"),
+    ("function.try-rs", ("try-rs", "--setup-stdout", "zsh"), "_try-rs.zsh"),
     (
         "function.starship-bash",
-        "starship",
         ("starship", "init", "bash", "--print-full-init"),
         "_starship.bash",
     ),
     (
         "function.atuin-bash",
-        "atuin",
         ("atuin", "init", "bash", "--disable-up-arrow"),
         "_atuin.bash",
     ),
-    (
-        "function.zoxide-bash",
-        "zoxide",
-        ("zoxide", "init", "bash", "--cmd", "j"),
-        "_zoxide.bash",
-    ),
-    ("function.mise-bash", "mise", ("mise", "activate", "bash"), "_mise.bash"),
-    ("function.mise-nu", "mise", ("mise", "activate", "nu"), "_mise.nu"),
-    ("function.zoxide-nu", "zoxide", ("zoxide", "init", "nushell"), "_zoxide.nu"),
+    ("function.zoxide-bash", ("zoxide", "init", "bash", "--cmd", "j"), "_zoxide.bash"),
+    ("function.mise-bash", ("mise", "activate", "bash"), "_mise.bash"),
+    ("function.mise-nu", ("mise", "activate", "nu"), "_mise.nu"),
+    ("function.zoxide-nu", ("zoxide", "init", "nushell"), "_zoxide.nu"),
 )
 
-COMPLETION_SPECS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
-    ("completion.codex", "codex", ("codex", "completion", "zsh"), "_codex"),
-    ("completion.hunk", "hunk", ("hunk", "completion", "zsh"), "_hunk"),
-    ("completion.lazygit", "lazygit", ("lazygit", "completion", "zsh"), "_lazygit"),
-    ("completion.mise", "mise", ("mise", "completion", "zsh"), "_mise"),
-    ("completion.op", "op", ("op", "completion", "zsh"), "_op"),
-    ("completion.rumdl", "rumdl", ("rumdl", "completions", "zsh"), "_rumdl"),
-    ("completion.uv", "uv", ("uv", "generate-shell-completion", "zsh"), "_uv"),
+COMPLETION_SPECS: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    ("completion.codex", ("codex", "completion", "zsh"), "_codex"),
+    ("completion.hunk", ("hunk", "completion", "zsh"), "_hunk"),
+    ("completion.lazygit", ("lazygit", "completion", "zsh"), "_lazygit"),
+    ("completion.mise", ("mise", "completion", "zsh"), "_mise"),
+    ("completion.op", ("op", "completion", "zsh"), "_op"),
+    ("completion.rumdl", ("rumdl", "completions", "zsh"), "_rumdl"),
+    ("completion.uv", ("uv", "generate-shell-completion", "zsh"), "_uv"),
 )
 
 PLUGIN_SPECS: tuple[tuple[str, str, str, str], ...] = (
@@ -139,18 +124,13 @@ def shim_aware_finder(
         os.environ.get("MISE_DATA_DIR") or (home or Path.home()) / ".local/share/mise"
     )
     shims_dir = (base / "shims").resolve()
-    bin_paths: tuple[Path, ...] | None = None
-    bin_paths_ok = True
-    cache: dict[str, str | None] = {}
 
-    def _load_bin_paths() -> tuple[Path, ...]:
-        nonlocal bin_paths, bin_paths_ok
-        if bin_paths is not None:
-            return bin_paths
+    @cache
+    def _load_bin_paths() -> tuple[Path, ...] | None:
+        """None means the probe failed. An empty tuple permits a PATH fallback."""
         mise = executable_finder("mise")
         if mise is None:
-            bin_paths = ()
-            return bin_paths
+            return ()
         try:
             r = subprocess.run(
                 [mise, "bin-paths"],
@@ -159,56 +139,40 @@ def shim_aware_finder(
                 text=True,
                 timeout=10,
             )
-            if r.returncode == 0:
-                bin_paths = tuple(
-                    Path(ln.strip()) for ln in r.stdout.splitlines() if ln.strip()
-                )
-            else:
-                bin_paths = ()
-                bin_paths_ok = False
         except OSError, subprocess.TimeoutExpired:
-            bin_paths = ()
-            bin_paths_ok = False
-        return bin_paths
+            return None
+        if r.returncode != 0:
+            return None
+        return tuple(Path(ln.strip()) for ln in r.stdout.splitlines() if ln.strip())
 
+    @cache
     def find(tool: str) -> str | None:
-        if tool in cache:
-            return cache[tool]
         found = executable_finder(tool)
         if found is None:
-            cache[tool] = None
             return None
-        path = Path(found)
         try:
-            in_shims = path.parent.resolve() == shims_dir
-        except OSError:
-            in_shims = False
-        if in_shims:
-            for directory in _load_bin_paths():
-                candidate = directory / tool
-                if candidate.is_file() and os.access(candidate, os.X_OK):
-                    cache[tool] = str(candidate)
-                    return cache[tool]
-            if not bin_paths_ok:
-                # Could not query mise bin-paths; keep shim instead of falsely treating
-                # the tool as uninstalled (which would delete existing generated files).
-                cache[tool] = found
+            if Path(found).parent.resolve() != shims_dir:
                 return found
-            # Stale shim without an active mise install: fall back to non-shim PATH entries.
-            non_shim_dirs = [
-                entry
-                for entry in os.environ.get("PATH", "").split(os.pathsep)
-                if entry and Path(entry).resolve() != shims_dir
-            ]
-            fallback = (
-                shutil.which(tool, path=os.pathsep.join(non_shim_dirs))
-                if non_shim_dirs
-                else None
-            )
-            cache[tool] = fallback
-            return fallback
-        cache[tool] = found
-        return found
+        except OSError:
+            return found
+        directories = _load_bin_paths()
+        if directories is None:
+            # A failed probe must not make generate delete an existing integration.
+            return found
+        for directory in directories:
+            candidate = directory / tool
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+        non_shim_dirs = [
+            entry
+            for entry in os.environ.get("PATH", "").split(os.pathsep)
+            if entry and Path(entry).resolve() != shims_dir
+        ]
+        return (
+            shutil.which(tool, path=os.pathsep.join(non_shim_dirs))
+            if non_shim_dirs
+            else None
+        )
 
     return find
 
@@ -530,22 +494,20 @@ def run_generate(
     if dir_error := _validate_managed_dirs(repo_root):
         return 1, [f"ERROR   {dir_error}"]
     specs: list[GenerateSpec] = []
-    stale_targets: list[tuple[str, Path, bool]] = []
+    stale_targets: list[tuple[str, Path]] = []
 
-    for name, tool, cmd, filename in FUNCTION_SPECS:
-        target = gen_root / "functions" / filename
-        exe = canonical_mise_executable(home) if tool == "mise" else finder(tool)
-        if exe:
-            specs.append(GenerateSpec(name, tool, (exe, *cmd[1:]), target))
-        elif target.exists() or target.is_symlink():
-            stale_targets.append((name, target, False))
-    for name, tool, cmd, filename in COMPLETION_SPECS:
-        target = gen_root / "completions" / filename
-        exe = canonical_mise_executable(home) if tool == "mise" else finder(tool)
-        if exe:
-            specs.append(GenerateSpec(name, tool, (exe, *cmd[1:]), target))
-        elif target.exists() or target.is_symlink():
-            stale_targets.append((name, target, True))
+    for folder, definitions in (
+        ("functions", FUNCTION_SPECS),
+        ("completions", COMPLETION_SPECS),
+    ):
+        for name, cmd, filename in definitions:
+            tool = cmd[0]
+            target = gen_root / folder / filename
+            exe = canonical_mise_executable(home) if tool == "mise" else finder(tool)
+            if exe:
+                specs.append(GenerateSpec(name, tool, (exe, *cmd[1:]), target))
+            elif target.exists() or target.is_symlink():
+                stale_targets.append((name, target))
 
     messages: list[str] = []
     failed = False
@@ -554,7 +516,7 @@ def run_generate(
     if not apply:
         for spec in specs:
             messages.append(f"PLANNED {spec.name} -> {spec.target}")
-        for name, target, _is_comp in stale_targets:
+        for name, target in stale_targets:
             messages.append(f"PLANNED remove {name} ({target}, tool absent)")
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
@@ -570,11 +532,11 @@ def run_generate(
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
                     messages.append(f"ERROR   {spec.name}: {error}")
                     failed = True
-        for name, target, is_comp in stale_targets:
+        for name, target in stale_targets:
             try:
                 target.unlink(missing_ok=True)
                 messages.append(f"REMOVED {name} ({target})")
-                if is_comp:
+                if name.startswith("completion."):
                     completions_changed = True
             except OSError as error:
                 messages.append(f"ERROR   remove {name}: {error}")
@@ -630,12 +592,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
     args = parser.parse_args(argv)
     try:
-        rc, lines = run_generate(
-            args.repo_root, Path.home(), apply=args.apply, network=not args.offline
+        return report_result(
+            run_generate(
+                args.repo_root, Path.home(), apply=args.apply, network=not args.offline
+            )
         )
-        for line in lines:
-            print(line, file=sys.stderr if line.startswith("ERROR") else sys.stdout)
-        return rc
     except HostPolicyError as error:
         print(f"ERROR   {error}", file=sys.stderr)
         return 1
