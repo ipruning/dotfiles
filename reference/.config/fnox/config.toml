@@ -1,0 +1,18 @@
+# Global fnox configuration backed by read-only 1Password Service Account vaults.
+# Provides shared 1Password providers, an 8h in-memory daemon cache, and automatic
+# piped output redaction across every repository on this host.
+
+redact_exec = true
+
+[daemon]
+enabled = true
+idle_timeout = "8h"
+share_across_worktrees = true
+
+[providers.op-ipruning]
+type = "1password"
+vault = "ops-ipruning"
+
+[providers.op-jihuanshe]
+type = "1password"
+vault = "ops-jihuanshe"
