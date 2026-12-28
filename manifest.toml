@@ -37,6 +37,10 @@ home = [
 [apps.duckdb]
 home = [".duckdbrc"]
 
+[apps.fnox]
+linux_lite = true
+xdg = ["fnox/config.toml"]
+
 [apps.gh]
 xdg = ["gh/config.yml"]
 

@@ -6,6 +6,7 @@ min_version = { hard = "2026.11.15" }
 # use these aliases rather than declaring the same full backend separately.
 agent-browser = "aqua:vercel-labs/agent-browser"
 btop = "aqua:aristocratos/btop"
+fnox = "github:jdx/fnox"
 gh = "aqua:cli/cli"
 gitleaks = "aqua:gitleaks/gitleaks"
 golangci-lint = "aqua:golangci/golangci-lint"
@@ -65,6 +66,7 @@ lazygit = "latest"
 "npm:@roam-research/roam-cli" = { version = "latest", os = ["macos"], allow_low_downloads = true }
 "npm:agent-device" = "latest"
 agent-browser = "latest"
+fnox = "latest"
 skillshare = "latest"
 
 # Cloud services and deployment
@@ -115,6 +117,9 @@ auto = false
 
 [env]
 _.path = ["~/.bun/bin"]
+# Load the read-only 1Password Service Account token for fnox only (leaving
+# interactive `op` on desktop-app auth). Safe no-op when the file is absent.
+FNOX_OP_SERVICE_ACCOUNT_TOKEN = { value = "{% if env.FNOX_OP_SERVICE_ACCOUNT_TOKEN is defined %}{{ env.FNOX_OP_SERVICE_ACCOUNT_TOKEN }}{% else %}{% set f = env.HOME ~ '/.config/ops/op-sa-token' %}{% if f is file %}{{ read_file(path=f) | trim }}{% endif %}{% endif %}", redact = true }
 # Surge Enhanced Mode resolves hosts to fake IPs in 198.18.0.0/15, which Tombi
 # (>= 1.8.5) refuses as non-public schema destinations unless trusted here.
 TOMBI_SCHEMA_TRUSTED_HOSTS = "www.schemastore.org,json.schemastore.org"

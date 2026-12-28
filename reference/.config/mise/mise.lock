@@ -83,6 +83,23 @@ url = "https://dl.deno.land/release/v2.9.10/deno-x86_64-unknown-linux-gnu.zip"
 checksum = "sha256:f7fde3590b5f576a51e938fa02aa4dd84765f7056afe5dd525531715f048cd6f"
 url = "https://dl.deno.land/release/v2.9.10/deno-aarch64-apple-darwin.zip"
 
+[[tools.fnox]]
+version = "1.54.0"
+backend = "github:jdx/fnox"
+specifiers = ["latest"]
+
+[tools.fnox."platforms.linux-x64"]
+checksum = "sha256:ce30a18f373b16e6a5eff53641fe223863589b13a5b572c6e12872cc8d33f9ce"
+url = "https://github.com/jdx/fnox/releases/download/v1.54.0/fnox-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/jdx/fnox/releases/assets/903684275"
+provenance = "github-attestations"
+
+[tools.fnox."platforms.macos-arm64"]
+checksum = "sha256:6c15346867e441bf0e8cac2083e897b08c075f46ce9fb8162bad308e53b1521d"
+url = "https://github.com/jdx/fnox/releases/download/v1.54.0/fnox-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/jdx/fnox/releases/assets/903684069"
+provenance = "github-attestations"
+
 [[tools."gem:kamal"]]
 version = "2.13.0"
 backend = "gem:kamal"
