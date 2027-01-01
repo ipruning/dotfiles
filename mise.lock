@@ -2,21 +2,21 @@
 
 lockfile_version = 5
 
-[[tools.actionlint]]
-version = "1.7.12"
-backend = "aqua:rhysd/actionlint"
-specifiers = ["1.7.12"]
+[[tools.arbitre]]
+version = "3.2.0"
+backend = "github:jdx/arbitre"
+specifiers = ["3.2.0"]
 
-[tools.actionlint."platforms.linux-x64"]
-checksum = "sha256:8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
-url = "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/rhysd/actionlint/releases/assets/384924896"
+[tools.arbitre."platforms.linux-x64"]
+checksum = "sha256:6773f6aa86ec80d1a613f2b5e27e93ba54100581e36499bdffa4df9325d055f3"
+url = "https://github.com/jdx/arbitre/releases/download/v3.2.0/arbitre_3.2.0_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/jdx/arbitre/releases/assets/947351335"
 provenance = "github-attestations"
 
-[tools.actionlint."platforms.macos-arm64"]
-checksum = "sha256:aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f"
-url = "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/rhysd/actionlint/releases/assets/384924893"
+[tools.arbitre."platforms.macos-arm64"]
+checksum = "sha256:0350a73ab4ee32768699dcdf3d0d89c098061762304cc693d5ae707a78a295d8"
+url = "https://github.com/jdx/arbitre/releases/download/v3.2.0/arbitre_3.2.0_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/jdx/arbitre/releases/assets/947351164"
 provenance = "github-attestations"
 
 [[tools.gitleaks]]

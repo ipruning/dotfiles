@@ -2,7 +2,7 @@
 min_version = { hard = "2026.11.15" }
 
 [tool_alias]
-actionlint = "aqua:rhysd/actionlint"
+arbitre = "github:jdx/arbitre"
 gitleaks = "aqua:gitleaks/gitleaks"
 prek = "aqua:j178/prek"
 rumdl = "aqua:rvben/rumdl"
@@ -20,7 +20,7 @@ lockfile = true
 lockfile_platforms = ["macos-arm64", "linux-x64"]
 
 [tools]
-actionlint = "1.7.12"
+arbitre = "3.2.0"
 gitleaks = "8.30.1"
 prek = "0.6.2"
 python = "3.15.3"
@@ -137,7 +137,7 @@ run = '"${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/}python" -B -m scripts.lint secrets "$@"
 
 [tasks.workflows]
 description = "Check GitHub Actions workflows for errors and security issues"
-run = ["actionlint", "zizmor --offline .github/workflows"]
+run = ["arbitre", "zizmor --offline .github/workflows"]
 
 [tasks.verify]
 description = "Run all repository verification"

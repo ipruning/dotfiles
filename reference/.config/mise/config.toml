@@ -5,13 +5,13 @@ min_version = { hard = "2026.11.15" }
 # Keep canonical tool identities pinned to explicit backends; [tools] must
 # use these aliases rather than declaring the same full backend separately.
 agent-browser = "aqua:vercel-labs/agent-browser"
+arbitre = "github:jdx/arbitre"
 btop = "aqua:aristocratos/btop"
 fnox = "github:jdx/fnox"
 gh = "aqua:cli/cli"
 gitleaks = "aqua:gitleaks/gitleaks"
 golangci-lint = "aqua:golangci/golangci-lint"
 hunk = "aqua:modem-dev/hunk"
-jactionlint = "github:jdx/jactionlint"
 lazydocker = "aqua:jesseduffield/lazydocker"
 lazygit = "aqua:jesseduffield/lazygit"
 pnpm = "aqua:pnpm/pnpm"
@@ -52,11 +52,11 @@ zoxide = "latest"
 
 # Git and code review
 "github:agavra/tuicr" = "latest"
+arbitre = "latest"
 gh = "latest"
 gitleaks = "latest"
 golangci-lint = "latest"
 hunk = "latest"
-jactionlint = "latest"
 lazygit = "latest"
 
 # Agents and automation

@@ -19,6 +19,23 @@ checksum_source = "mise-versions"
 url = "https://github.com/vercel-labs/agent-browser/releases/download/v0.45.1/agent-browser-darwin-arm64"
 url_api = "https://api.github.com/repos/vercel-labs/agent-browser/releases/assets/882858427"
 
+[[tools.arbitre]]
+version = "3.2.0"
+backend = "github:jdx/arbitre"
+specifiers = ["latest"]
+
+[tools.arbitre."platforms.linux-x64"]
+checksum = "sha256:6773f6aa86ec80d1a613f2b5e27e93ba54100581e36499bdffa4df9325d055f3"
+url = "https://github.com/jdx/arbitre/releases/download/v3.2.0/arbitre_3.2.0_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/jdx/arbitre/releases/assets/947351335"
+provenance = "github-attestations"
+
+[tools.arbitre."platforms.macos-arm64"]
+checksum = "sha256:0350a73ab4ee32768699dcdf3d0d89c098061762304cc693d5ae707a78a295d8"
+url = "https://github.com/jdx/arbitre/releases/download/v3.2.0/arbitre_3.2.0_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/jdx/arbitre/releases/assets/947351164"
+provenance = "github-attestations"
+
 [[tools.btop]]
 version = "1.4.8"
 backend = "aqua:aristocratos/btop"
@@ -271,23 +288,6 @@ provenance = "github-attestations"
 checksum = "sha256:1068e6d2594cccd70eb91f6d903e108c13120bb855d29e4c1188a0365de32067"
 url = "https://github.com/modem-dev/hunk/releases/download/v0.27.0/hunkdiff-darwin-arm64.tar.gz"
 url_api = "https://api.github.com/repos/modem-dev/hunk/releases/assets/961809842"
-provenance = "github-attestations"
-
-[[tools.jactionlint]]
-version = "2.7.2"
-backend = "github:jdx/jactionlint"
-specifiers = ["latest"]
-
-[tools.jactionlint."platforms.linux-x64"]
-checksum = "sha256:6b5a37621126f35ff232f1f05fe1967e737e54365f1e76dd57a6016df1dd55fa"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.2/jactionlint_2.7.2_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/jdx/jactionlint/releases/assets/876505790"
-provenance = "github-attestations"
-
-[tools.jactionlint."platforms.macos-arm64"]
-checksum = "sha256:f7bc3de68558806d455a986b453a5c8a00181320199aff81e1888b2baddb6f08"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.2/jactionlint_2.7.2_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/jdx/jactionlint/releases/assets/876506001"
 provenance = "github-attestations"
 
 [[tools.lazydocker]]
