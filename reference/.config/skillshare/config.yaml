@@ -10,9 +10,6 @@ targets:
   antigravity:
     skills:
       path: ~/.gemini/config/skills
-  claude:
-    skills:
-      path: ~/.claude/skills
   universal:
     skills:
       path: ~/.agents/skills
@@ -24,9 +21,6 @@ extras:
   targets:
   - path: ~/.codex
     mode: symlink
-  - path: ~/.claude
-    mode: symlink
-    as: CLAUDE.md
   - path: ~/.pi/agent
     mode: symlink
   - path: ~/.gemini/config
@@ -35,5 +29,7 @@ extras:
 ignore:
 - '**/.DS_Store'
 - '**/.git/**'
+- '_jihuanshe-skills/jihuanshe/review-bot'
+- '_jihuanshe-skills/jihuanshe/review-bot/**'
 
 preserve_tilde_on_save: true
