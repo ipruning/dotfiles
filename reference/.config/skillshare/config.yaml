@@ -10,9 +10,13 @@ targets:
   antigravity:
     skills:
       path: ~/.gemini/config/skills
+      exclude:
+      - '*review-bot*'
   universal:
     skills:
       path: ~/.agents/skills
+      exclude:
+      - '*review-bot*'
 
 extras:
 - name: agents
